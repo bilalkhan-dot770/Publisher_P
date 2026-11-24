@@ -1,0 +1,8 @@
+{
+  "name": "AffiliatePulse — Multi-Region Publisher & Sheet Tracker",
+  "description": "Track affiliate network publisher performance across regions from Google Sheets, detect revenue drops, rising micro-publishers, and high-click non-converters, and launch targeted email outreach.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,26 @@
+How this workbook works - Impact PL (PLN)
+
+A) HOW TO DOWNLOAD THE IMPACT REPORT EVERY MONTH (do this the same way every time):
+"   1. Impact > Reports > Performance by Partner > open your saved view ""Bilal Khan Monthly Reports PL"" (it is the default view)."
+"   2. Change ONLY the date range: 1st to last day of the month (example: Oct 01 2026 - Oct 31 2026). Keep Network: All, the same Channel and Currency: PLN."
+"   3. Download as Excel. The file must have these 16 columns in this order: Partner Id, Partner, Country, Join Date, Type, Raw Clicks, Clicks, Actions, Revenue, Action Cost, CPA, ROAS, ROI, Total Cost, AOV, CPC."
+"   4. If the columns are different, do not paste - fix the view first (extra columns ticked once in Impact: Partner Id, Country, Date Joined, Media Type, Raw Clicks, ROAS, ROI, AOV)."
+"   5. The file has no month inside it, so check the date range before you download."
+
+B) EVERY MONTH IN THIS SHEET (about 5 minutes):
+"1. Right-click the last month tab > Duplicate > rename it (example: ""November 2026""). Use the FULL month name, same as in Summary."
+"2. In the new tab: select A2:P (all pasted rows, including the total row) and delete them. Do NOT delete row 1 or the green columns R:V."
+3. Paste the new Impact export into A1 (headers + data). The TOTAL row at the bottom (blank Partner Id) can stay: it is ignored.
+"4. In that tab, change the yellow ""Month of this report"" date (Z2) to the 1st of the new month."
+5. In Summary type the tab name (column A) and month (column B) in the next empty row. Summary and all analysis tabs fill in by themselves.
+"6. Open the new month tab and look at column V. If any row says ""ADD TO TREND LIST"", copy cells A:E of that row (Partner Id, Partner, Country, Join Date, Type) into the next empty row of Publisher Trend, columns A:E."
+"7. Publisher Trend row 4 must show 0.00 for every month. If not, a publisher is missing from the list (step 6)."
+
+HOW PUBLISHERS ARE MATCHED:
+"By Partner Id (the report has it), so no name problems. New / Old comes from the ""Join Date"" column inside the report: Join Month = report month means New. A partner list export is NOT needed anymore."
+
+Analysis tabs (all formulas): Top 5 per Month | Top 10 All-Time | Watchlist (pick two months with the dropdown; rising stars; needs attention) | Publisher Trend (the engine).
+Rising star = joined in the last 6 months AND revenue at least 500 PLN in the latest month. Change both numbers in Publisher Trend D2 and D3.
+"This workbook is for Impact PL only. Other Impact regions (US, CA, IT, UK) need their own copy, built the same way."
+
+"Roman Urdu: Har mahine saved view kholein, sirf date range badlein, file download karein, nayi tab banayein, paste karein, mahine ki date daalein, Summary mein ek row add karein. Agar column V mein ""ADD TO TREND LIST"" aaye to wo row ke A:E Publisher Trend mein copy karein."

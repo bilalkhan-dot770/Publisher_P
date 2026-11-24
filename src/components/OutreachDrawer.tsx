@@ -1,0 +1,453 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  Mail,
+  X,
+} from 'lucide-react';
+import {
+  OutreachRecord,
+  OutreachStatus,
+  PublisherInsight,
+} from '../types/affiliate';
+import {
+  buildOutreachTemplate,
+  formatCurrency,
+  formatInt,
+} from '../utils/analyzer';
+
+interface OutreachDrawerProps {
+  publisher: PublisherInsight | null;
+  outreachRecord?: OutreachRecord;
+  customEmail?: string;
+  onSaveEmail: (uid: string, email: string) => void;
+  onMarkContacted: (
+    uid: string,
+    record: OutreachRecord
+  ) => void;
+  onInspectPublisher?: (pub: PublisherInsight) => void;
+  onClose: () => void;
+}
+
+export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
+  publisher,
+  outreachRecord,
+  customEmail,
+  onSaveEmail,
+  onMarkContacted,
+  onInspectPublisher,
+  onClose,
+}) => {
+  const [recipientEmail, setRecipientEmail] = useState('');
+  const [senderName, setSenderName] = useState('Bilal');
+  const [promoCode, setPromoCode] = useState('');
+  const [commissionBump, setCommissionBump] = useState('');
+  const [subject, setSubject] = useState('');
+  const [body, setBody] = useState('');
+  const [note, setNote] = useState('');
+  const [emailedDate, setEmailedDate] = useState(
+    () => new Date().toISOString().slice(0, 10)
+  );
+  const [followUpDate, setFollowUpDate] = useState('');
+  const [status, setStatus] = useState<OutreachStatus>('sent');
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!publisher) return;
+    const todayIso = new Date().toISOString().slice(0, 10);
+    setRecipientEmail(customEmail || publisher.email || '');
+    setNote(outreachRecord?.note || '');
+    setEmailedDate(
+      outreachRecord?.emailedDate ||
+        outreachRecord?.contactedAt?.slice(0, 10) ||
+        todayIso
+    );
+    setFollowUpDate(outreachRecord?.followUpDate || '');
+    setStatus(outreachRecord?.status || 'sent');
+    const draft = buildOutreachTemplate(publisher, {
+      promoCode,
+      commissionBump,
+      senderName,
+    });
+    setSubject(draft.subject);
+    setBody(draft.body);
+  }, [publisher, customEmail, outreachRecord]);
+
+  const regenerateDraft = (
+    nextSender: string,
+    nextPromo: string,
+    nextBump: string
+  ) => {
+    if (!publisher) return;
+    const draft = buildOutreachTemplate(publisher, {
+      senderName: nextSender,
+      promoCode: nextPromo,
+      commissionBump: nextBump,
+    });
+    setSubject(draft.subject);
+    setBody(draft.body);
+  };
+
+  if (!publisher) return null;
+
+  const handleCopy = async () => {
+    const text = `Subject: ${subject}\n\n${body}`;
+    await navigator.clipboard.writeText(text);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
+    recipientEmail
+  )}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+
+  const mailtoUrl = `mailto:${encodeURIComponent(
+    recipientEmail
+  )}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+
+  const maxRev = Math.max(1, ...publisher.history.map((h) => h.revenue));
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-slate-900/40"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="bg-white w-full max-w-2xl h-full overflow-y-auto border-l border-slate-200 flex flex-col">
+        {/* Header */}
+        <div className="sticky top-0 z-10 bg-white px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold text-slate-900 truncate">
+              {publisher.publisherName}
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {[
+                publisher.network,
+                publisher.region,
+                publisher.sheetName,
+                publisher.publisherId ? `ID ${publisher.publisherId}` : '',
+                publisher.mediaType || '',
+                publisher.joiningMonth || publisher.joinDate
+                  ? `Joined ${publisher.joiningMonth || publisher.joinDate}`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-6 space-y-6 flex-1">
+          {/* Diagnosis Summary */}
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex items-start justify-between gap-3">
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-slate-900">
+                Why flagged: {publisher.reasonSummary}
+              </div>
+              <p className="text-xs text-slate-600">
+                Recommended next step: {publisher.recommendedAction}
+              </p>
+            </div>
+            {onInspectPublisher && (
+              <button
+                type="button"
+                onClick={() => {
+                  onInspectPublisher(publisher);
+                  onClose();
+                }}
+                className="shrink-0 text-xs font-medium text-blue-700 hover:underline whitespace-nowrap cursor-pointer"
+              >
+                Full Report →
+              </button>
+            )}
+          </div>
+
+          {/* Month-by-Month History */}
+          <div>
+            <h3 className="text-xs font-semibold text-slate-700 mb-2.5">
+              Monthly Performance History
+            </h3>
+            <div className="border border-slate-200 rounded-lg overflow-hidden">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                    <th className="py-2 px-3">Month</th>
+                    <th className="py-2 px-3 w-28">Trend</th>
+                    <th className="py-2 px-3 text-right">Revenue</th>
+                    <th className="py-2 px-3 text-right">Clicks</th>
+                    <th className="py-2 px-3 text-right">Sales</th>
+                    <th className="py-2 px-3 text-right">CR %</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {publisher.history.map((h) => (
+                    <tr key={h.monthKey}>
+                      <td className="py-2 px-3 font-medium text-slate-800 whitespace-nowrap">
+                        {h.monthLabel}
+                      </td>
+                      <td className="py-2 px-3">
+                        <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              h.revenue === 0
+                                ? 'bg-slate-200'
+                                : publisher.segment === 'dropped'
+                                  ? 'bg-red-500'
+                                  : 'bg-blue-600'
+                            }`}
+                            style={{
+                              width: `${Math.round((h.revenue / maxRev) * 100)}%`,
+                            }}
+                          />
+                        </div>
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-900 font-medium">
+                        {formatCurrency(h.revenue, publisher.currency)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600">
+                        {formatInt(h.clicks)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-600">
+                        {formatInt(h.transactions)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
+                        {h.conversionRate.toFixed(2)}%
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Email Composer */}
+          <div className="space-y-3 pt-2 border-t border-slate-200">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Outreach Email Draft
+            </h3>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <label className="space-y-1">
+                <span className="text-slate-600 block">
+                  Publisher Email (saved locally)
+                </span>
+                <input
+                  type="email"
+                  value={recipientEmail}
+                  onChange={(e) => {
+                    setRecipientEmail(e.target.value);
+                    onSaveEmail(publisher.uid, e.target.value);
+                  }}
+                  placeholder="partner@publisher.com"
+                  className="w-full h-9 px-2.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-600"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-600 block">Your Sign-off Name</span>
+                <input
+                  type="text"
+                  value={senderName}
+                  onChange={(e) => {
+                    setSenderName(e.target.value);
+                    regenerateDraft(e.target.value, promoCode, commissionBump);
+                  }}
+                  className="w-full h-9 px-2.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-600"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-600 block">
+                  Exclusive Promo Code (optional)
+                </span>
+                <input
+                  type="text"
+                  value={promoCode}
+                  onChange={(e) => {
+                    setPromoCode(e.target.value);
+                    regenerateDraft(senderName, e.target.value, commissionBump);
+                  }}
+                  placeholder="e.g. PARTNER15"
+                  className="w-full h-9 px-2.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-600"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-600 block">
+                  Commission Boost Offer (optional)
+                </span>
+                <input
+                  type="text"
+                  value={commissionBump}
+                  onChange={(e) => {
+                    setCommissionBump(e.target.value);
+                    regenerateDraft(senderName, promoCode, e.target.value);
+                  }}
+                  placeholder="e.g. +3% CPA or 12% flat"
+                  className="w-full h-9 px-2.5 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-600"
+                />
+              </label>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <label className="block space-y-1">
+                <span className="text-slate-600 block">Subject</span>
+                <input
+                  type="text"
+                  value={subject}
+                  onChange={(e) => setSubject(e.target.value)}
+                  className="w-full h-9 px-2.5 bg-white border border-slate-200 rounded-lg font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <span className="text-slate-600 block">Message</span>
+                <textarea
+                  rows={10}
+                  value={body}
+                  onChange={(e) => setBody(e.target.value)}
+                  className="w-full p-3 bg-white border border-slate-200 rounded-lg text-xs leading-relaxed text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
+              >
+                {copied ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    Copied!
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy Subject &amp; Body
+                  </>
+                )}
+              </button>
+
+              <a
+                href={gmailUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+              >
+                Open in Gmail
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+
+              <a
+                href={mailtoUrl}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                Mail App
+              </a>
+            </div>
+          </div>
+
+          {/* Outreach Log / Mark Contacted */}
+          <div className="pt-4 border-t border-slate-200 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-900">
+                Outreach Tracking &amp; Follow-Up Log
+              </span>
+              {outreachRecord && (
+                <span className="inline-flex items-center gap-1 text-xs text-emerald-700 font-medium">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Emailed{' '}
+                  {outreachRecord.emailedDate ||
+                    new Date(outreachRecord.contactedAt).toLocaleDateString()}
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <label className="space-y-1">
+                <span className="text-slate-600 block">Email Sent Date</span>
+                <input
+                  type="date"
+                  value={emailedDate}
+                  onChange={(e) => setEmailedDate(e.target.value)}
+                  className="w-full h-9 px-2.5 bg-slate-50 border border-slate-200 rounded-lg font-mono text-slate-900"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-600 block">
+                  Follow-Up Date (opt.)
+                </span>
+                <input
+                  type="date"
+                  value={followUpDate}
+                  onChange={(e) => setFollowUpDate(e.target.value)}
+                  className="w-full h-9 px-2.5 bg-slate-50 border border-slate-200 rounded-lg font-mono text-slate-900"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-600 block">Status</span>
+                <select
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as OutreachStatus)}
+                  className="w-full h-9 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium cursor-pointer"
+                >
+                  <option value="sent">Email Sent</option>
+                  <option value="follow_up">Follow-Up Needed</option>
+                  <option value="replied">Replied</option>
+                  <option value="resolved">Boosted / Resolved</option>
+                </select>
+              </label>
+            </div>
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Optional note (e.g. Sent 15% promo code + requested newsletter slot)"
+                className="flex-1 h-9 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const dateIso =
+                    emailedDate || new Date().toISOString().slice(0, 10);
+                  onMarkContacted(publisher.uid, {
+                    contactedAt: new Date(`${dateIso}T12:00:00`).toISOString(),
+                    emailedDate: dateIso,
+                    followUpDate: followUpDate || undefined,
+                    status,
+                    note,
+                    segmentAtContact: publisher.segment,
+                    publisherName: publisher.publisherName,
+                    publisherId: publisher.publisherId,
+                    email: recipientEmail || publisher.email,
+                    network: publisher.network,
+                    region: publisher.region,
+                  });
+                }}
+                className="px-4 h-9 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {outreachRecord ? 'Update Log' : 'Save Email Log'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

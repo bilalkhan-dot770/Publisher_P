@@ -1,0 +1,548 @@
+import {
+  LinkedSheet,
+  PublisherInsight,
+  PublisherMonthlyPoint,
+  PublisherMonthlyRow,
+  PublisherSegment,
+  ThresholdConfig,
+} from '../types/affiliate';
+import { parseJoinDateMonth } from '../services/sheetsApi';
+
+export const DEFAULT_THRESHOLDS: ThresholdConfig = {
+  dropMinPriorRevenue: 200,
+  dropMinPct: 40,
+  risingMinRevenue: 50,
+  risingMaxRevenue: 1500,
+  highClicksMinClicks: 150,
+  highClicksMaxConversionPct: 0.4,
+  vipMinMonthlyRevenue: 2000,
+};
+
+export function formatCurrency(
+  amount: number,
+  currencySymbol = '$',
+  compact = false
+): string {
+  const isSuffix = currencySymbol.length > 2;
+  if (compact && Math.abs(amount) >= 1000) {
+    const val = `${(amount / 1000).toFixed(1)}k`;
+    return isSuffix ? `${val} ${currencySymbol}` : `${currencySymbol}${val}`;
+  }
+  const formatted = amount.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return isSuffix
+    ? `${formatted} ${currencySymbol}`
+    : `${currencySymbol}${formatted}`;
+}
+
+export function formatInt(val: number): string {
+  return Math.round(val).toLocaleString('en-US');
+}
+
+export function analyzePublishers(
+  sheets: LinkedSheet[],
+  thresholds: ThresholdConfig,
+  focalMonthKey?: string
+): PublisherInsight[] {
+  const insights: PublisherInsight[] = [];
+
+  for (const sheet of sheets) {
+    if (sheet.publisherRows.length === 0) continue;
+
+    // Determine complete chronological month list for this sheet
+    const monthMap = new Map<string, string>();
+    for (const s of sheet.summaryRows) {
+      monthMap.set(s.monthKey, s.monthLabel);
+    }
+    for (const p of sheet.publisherRows) {
+      monthMap.set(p.monthKey, p.monthLabel);
+    }
+    let orderedMonthKeys = Array.from(monthMap.keys()).sort();
+    if (focalMonthKey && focalMonthKey !== 'all') {
+      const idx = orderedMonthKeys.indexOf(focalMonthKey);
+      if (idx === -1) continue;
+      orderedMonthKeys = orderedMonthKeys.slice(0, idx + 1);
+    }
+    if (orderedMonthKeys.length === 0) continue;
+
+    const latestMonthKey = orderedMonthKeys[orderedMonthKeys.length - 1];
+    const latestMonthLabel = monthMap.get(latestMonthKey) || latestMonthKey;
+    const prevMonthKey =
+      orderedMonthKeys.length > 1
+        ? orderedMonthKeys[orderedMonthKeys.length - 2]
+        : null;
+
+    // Group rows by publisherKey within this sheet
+    const byPub = new Map<string, PublisherMonthlyRow[]>();
+    for (const row of sheet.publisherRows) {
+      const arr = byPub.get(row.publisherKey) || [];
+      arr.push(row);
+      byPub.set(row.publisherKey, arr);
+    }
+
+    for (const [pubKey, rows] of byPub.entries()) {
+      // Aggregate if a publisher appeared twice in the same month tab
+      const rowByMonth = new Map<
+        string,
+        {
+          revenue: number;
+          commission: number;
+          clicks: number;
+          transactions: number;
+          isNew?: boolean;
+        }
+      >();
+
+      let displayName = rows[0].publisherName;
+      const pubId = rows.find((r) => r.publisherId)?.publisherId;
+      const email = rows.find((r) => r.email)?.email;
+      const country = rows.find((r) => r.country)?.country;
+      const mediaType = rows.find((r) => r.mediaType)?.mediaType;
+      const joinDate = rows.find((r) => r.joinDate)?.joinDate;
+
+      for (const r of rows) {
+        if (r.publisherName.length > displayName.length) {
+          displayName = r.publisherName;
+        }
+        const cur = rowByMonth.get(r.monthKey) || {
+          revenue: 0,
+          commission: 0,
+          clicks: 0,
+          transactions: 0,
+          isNew: r.isNew,
+        };
+        cur.revenue += r.revenue;
+        cur.commission += r.commission;
+        cur.clicks += r.clicks;
+        cur.transactions += r.transactions;
+        if (r.isNew !== undefined) cur.isNew = r.isNew;
+        rowByMonth.set(r.monthKey, cur);
+      }
+
+      // Build complete timeline across all sheet months from first seen onward (or full sheet range)
+      const history: PublisherMonthlyPoint[] = orderedMonthKeys.map((mk) => {
+        const m = rowByMonth.get(mk);
+        const clicks = m?.clicks ?? 0;
+        const tx = m?.transactions ?? 0;
+        const rev = m?.revenue ?? 0;
+        const comm = m?.commission ?? 0;
+        const cr = clicks > 0 ? Number(((tx / clicks) * 100).toFixed(2)) : 0;
+        return {
+          monthKey: mk,
+          monthLabel: monthMap.get(mk) || mk,
+          revenue: rev,
+          commission: comm,
+          clicks,
+          transactions: tx,
+          conversionRate: cr,
+          isNew: m?.isNew,
+        };
+      });
+
+      const latestPoint = history[history.length - 1];
+      const prevPoint =
+        prevMonthKey && history.length > 1 ? history[history.length - 2] : null;
+
+      const latestRevenue = latestPoint.revenue;
+      const prevRevenue = prevPoint ? prevPoint.revenue : 0;
+      const latestClicks = latestPoint.clicks;
+      const latestTransactions = latestPoint.transactions;
+
+      const totalRevenue = history.reduce((acc, h) => acc + h.revenue, 0);
+      const totalCommission = history.reduce((acc, h) => acc + h.commission, 0);
+      const totalClicks = history.reduce((acc, h) => acc + h.clicks, 0);
+      const totalTransactions = history.reduce(
+        (acc, h) => acc + h.transactions,
+        0
+      );
+
+      // Prior points (excluding latest month)
+      const priorPoints = history.slice(0, -1);
+      const activePriorPoints = priorPoints.filter((p) => p.revenue > 0);
+      const avgPriorRevenue =
+        activePriorPoints.length > 0
+          ? activePriorPoints.reduce((a, b) => a + b.revenue, 0) /
+            activePriorPoints.length
+          : 0;
+
+      let peakRevenue = 0;
+      let peakMonthLabel = latestMonthLabel;
+      for (const h of history) {
+        if (h.revenue > peakRevenue) {
+          peakRevenue = h.revenue;
+          peakMonthLabel = h.monthLabel;
+        }
+      }
+
+      // Prior peak (before latest month)
+      let priorPeakRevenue = 0;
+      let priorPeakMonth = '';
+      for (const h of priorPoints) {
+        if (h.revenue > priorPeakRevenue) {
+          priorPeakRevenue = h.revenue;
+          priorPeakMonth = h.monthLabel;
+        }
+      }
+
+      const momChangePct =
+        prevRevenue > 0
+          ? Number((((latestRevenue - prevRevenue) / prevRevenue) * 100).toFixed(1))
+          : null;
+
+      const dropFromPeakPct =
+        priorPeakRevenue > 0
+          ? Number(
+              (((latestRevenue - priorPeakRevenue) / priorPeakRevenue) * 100).toFixed(
+                1
+              )
+            )
+          : null;
+
+      // Consecutive zero-revenue months ending at latest
+      let consecutiveZeroMonths = 0;
+      for (let i = history.length - 1; i >= 0; i--) {
+        if (history[i].revenue === 0 && history[i].transactions === 0) {
+          consecutiveZeroMonths++;
+        } else {
+          break;
+        }
+      }
+
+      // Consecutive growth months ending at latest
+      let consecutiveGrowthMonths = 0;
+      for (let i = history.length - 1; i > 0; i--) {
+        if (
+          history[i].revenue > history[i - 1].revenue &&
+          history[i - 1].revenue > 0
+        ) {
+          consecutiveGrowthMonths++;
+        } else {
+          break;
+        }
+      }
+
+      const latestCr =
+        latestClicks > 0
+          ? Number(((latestTransactions / latestClicks) * 100).toFixed(2))
+          : 0;
+
+      const overallCr =
+        totalClicks > 0
+          ? Number(((totalTransactions / totalClicks) * 100).toFixed(2))
+          : 0;
+
+      // Evaluate flags
+      const secondaryFlags: PublisherSegment[] = [];
+
+      const hadMeaningfulPriorSales =
+        priorPeakRevenue >= thresholds.dropMinPriorRevenue ||
+        avgPriorRevenue >= thresholds.dropMinPriorRevenue;
+
+      const prevMonthLabel = prevPoint ? prevPoint.monthLabel : 'previous month';
+
+      const droppedFromPrev =
+        prevRevenue >= thresholds.dropMinPriorRevenue &&
+        momChangePct !== null &&
+        momChangePct <= -thresholds.dropMinPct;
+
+      // Only flag multi-month peak drop if the publisher isn't already rebounding strongly (> +5% MoM)
+      const isReboundingMoM = momChangePct !== null && momChangePct > 5;
+      const droppedFromPeak =
+        hadMeaningfulPriorSales &&
+        !isReboundingMoM &&
+        dropFromPeakPct !== null &&
+        dropFromPeakPct <= -thresholds.dropMinPct &&
+        latestRevenue < avgPriorRevenue * 0.7;
+
+      const goneZero = hadMeaningfulPriorSales && latestRevenue === 0;
+
+      const isDropped = goneZero || droppedFromPrev || droppedFromPeak;
+
+      const isHighClicksLowSales =
+        latestClicks >= thresholds.highClicksMinClicks &&
+        (latestTransactions === 0 ||
+          latestCr <= thresholds.highClicksMaxConversionPct);
+
+      const isRising =
+        !isDropped &&
+        latestRevenue >= thresholds.risingMinRevenue &&
+        latestRevenue <= thresholds.risingMaxRevenue &&
+        (consecutiveGrowthMonths >= 1 ||
+          (prevRevenue > 0 && latestRevenue >= prevRevenue * 0.95) ||
+          activePriorPoints.length >= 1);
+
+      const isTop =
+        !isDropped &&
+        (latestRevenue >= thresholds.vipMinMonthlyRevenue ||
+          (avgPriorRevenue >= thresholds.vipMinMonthlyRevenue &&
+            latestRevenue >= avgPriorRevenue * 0.75));
+
+      const firstActiveIndex = history.findIndex(
+        (h) => h.revenue > 0 || h.clicks > 0
+      );
+      const isNew =
+        latestPoint.isNew === true ||
+        (firstActiveIndex >= Math.max(0, history.length - 2) &&
+          latestRevenue > 0 &&
+          priorPoints.every((p) => p.revenue === 0));
+
+      if (isDropped) secondaryFlags.push('dropped');
+      if (isHighClicksLowSales) secondaryFlags.push('high_clicks');
+      if (isRising) secondaryFlags.push('rising');
+      if (isTop) secondaryFlags.push('top');
+      if (isNew) secondaryFlags.push('new');
+
+      // Determine primary segment priority
+      let segment: PublisherSegment = 'stable';
+      let reasonSummary = 'Steady performance in latest period';
+      let recommendedAction = 'Monitor monthly performance';
+
+      const cur = sheet.currency || '$';
+
+      if (isDropped) {
+        segment = 'dropped';
+        if (goneZero) {
+          reasonSummary = `Zero sales in ${latestMonthLabel} (peaked at ${formatCurrency(
+            priorPeakRevenue,
+            cur
+          )} in ${priorPeakMonth})`;
+          recommendedAction =
+            'Send recovery check-in email, verify tracking links & offer fresh incentive';
+        } else if (droppedFromPrev && momChangePct !== null) {
+          const dropPctDisplay = Math.abs(momChangePct).toFixed(0);
+          reasonSummary = `Down ${dropPctDisplay}% vs ${prevMonthLabel} (${formatCurrency(
+            prevRevenue,
+            cur
+          )} -> ${formatCurrency(latestRevenue, cur)})`;
+          recommendedAction =
+            'Reach out to diagnose traffic drop and share top-converting promos';
+        } else {
+          const dropPctDisplay = Math.abs(dropFromPeakPct ?? 0).toFixed(0);
+          reasonSummary = `Down ${dropPctDisplay}% vs ${priorPeakMonth} peak (${formatCurrency(
+            priorPeakRevenue,
+            cur
+          )} -> ${formatCurrency(latestRevenue, cur)})`;
+          recommendedAction =
+            'Reach out to diagnose multi-month decline and share fresh offers';
+        }
+      } else if (isHighClicksLowSales) {
+        segment = 'high_clicks';
+        reasonSummary = `${formatInt(latestClicks)} clicks in ${latestMonthLabel} with ${
+          latestTransactions === 0 ? '0 sales' : `${latestCr}% CR`
+        }`;
+        recommendedAction =
+          'Audit landing page/promo code alignment and offer higher-converting deal';
+      } else if (isTop) {
+        segment = 'top';
+        reasonSummary = `Top revenue driver at ${formatCurrency(
+          latestRevenue,
+          cur
+        )} in ${latestMonthLabel}`;
+        recommendedAction =
+          'Maintain VIP relationship and protect placement share';
+      } else if (isRising) {
+        segment = 'rising';
+        if (consecutiveGrowthMonths >= 1 && prevRevenue > 0) {
+          reasonSummary = `Growing from ${formatCurrency(
+            prevRevenue,
+            cur
+          )} to ${formatCurrency(latestRevenue, cur)} (+${(
+            momChangePct ?? 0
+          ).toFixed(0)}%)`;
+        } else {
+          reasonSummary = `Consistent micro-publisher at ${formatCurrency(
+            latestRevenue,
+            cur
+          )}/mo`;
+        }
+        recommendedAction =
+          'Send boost email with exclusive code or commission tier bump to scale';
+      } else if (isNew) {
+        segment = 'new';
+        reasonSummary = `Newly active in ${latestMonthLabel} (${formatCurrency(
+          latestRevenue,
+          cur
+        )})`;
+        recommendedAction =
+          'Welcome publisher and share brand assets & starter offers';
+      }
+
+      let parsedJoin = parseJoinDateMonth(joinDate);
+      if (!parsedJoin) {
+        const explicitNewMonth = history.find((h) => h.isNew === true);
+        if (explicitNewMonth) {
+          parsedJoin = {
+            monthKey: explicitNewMonth.monthKey,
+            monthLabel: explicitNewMonth.monthLabel,
+          };
+        }
+      }
+
+      insights.push({
+        uid: `${sheet.id}::${pubKey}`,
+        sheetId: sheet.id,
+        sheetName: sheet.name,
+        network: sheet.network,
+        region: sheet.region,
+        currency: cur,
+        publisherKey: pubKey,
+        publisherName: displayName,
+        publisherId: pubId,
+        email,
+        country,
+        mediaType,
+        joinDate,
+        joiningMonth: parsedJoin?.monthLabel,
+        joiningMonthKey: parsedJoin?.monthKey,
+        segment,
+        secondaryFlags,
+        reasonSummary,
+        recommendedAction,
+        history,
+        latestMonthKey,
+        latestMonthLabel,
+        latestRevenue,
+        prevRevenue,
+        peakRevenue,
+        peakMonthLabel,
+        avgPriorRevenue,
+        totalRevenue,
+        totalCommission,
+        latestClicks,
+        totalClicks,
+        latestTransactions,
+        totalTransactions,
+        conversionRate: latestClicks > 0 ? latestCr : overallCr,
+        momChangePct,
+        dropFromPeakPct,
+        consecutiveZeroMonths,
+        consecutiveGrowthMonths,
+      });
+    }
+  }
+
+  return insights;
+}
+
+export function buildOutreachTemplate(
+  pub: PublisherInsight,
+  options?: {
+    promoCode?: string;
+    commissionBump?: string;
+    senderName?: string;
+  }
+): { subject: string; body: string } {
+  const cur = pub.currency || '$';
+  const sender = options?.senderName?.trim() || 'Affiliate Partnerships Team';
+  const promoLine = options?.promoCode?.trim()
+    ? `We can set you up with an exclusive code (${options.promoCode.trim()}) for your audience.`
+    : 'We can set up an exclusive promo code or custom landing page for your audience.';
+  const bumpLine = options?.commissionBump?.trim()
+    ? `We are also happy to offer a ${options.commissionBump.trim()} commission boost for the next 60 days.`
+    : 'We are also open to offering a temporary commission tier boost if you can feature us in a top placement.';
+
+  if (pub.segment === 'dropped') {
+    const refAmount =
+      pub.prevRevenue > pub.peakRevenue * 0.5 ? pub.prevRevenue : pub.peakRevenue;
+    const refMonth =
+      pub.prevRevenue > pub.peakRevenue * 0.5
+        ? 'recently'
+        : `in ${pub.peakMonthLabel}`;
+    return {
+      subject: `Quick check-in on your ${pub.network} (${pub.region}) performance`,
+      body: `Hi ${pub.publisherName} team,
+
+Hope you're doing well!
+
+I was reviewing our ${pub.network} (${pub.region}) affiliate program for ${pub.latestMonthLabel} and noticed your sales dipped compared to earlier months (${formatCurrency(
+        refAmount,
+        cur
+      )} ${refMonth} vs ${formatCurrency(pub.latestRevenue, cur)} in ${
+        pub.latestMonthLabel
+      }).
+
+I wanted to check in and make sure nothing broke on your tracking links or promo codes, and see if we can help get performance back up. ${promoLine}
+
+${bumpLine}
+
+Let me know what would help most on your end—happy to send over updated banners, top-converting product links, or set up a quick call.
+
+Best regards,
+${sender}`,
+    };
+  }
+
+  if (pub.segment === 'high_clicks') {
+    return {
+      subject: `Turning your ${formatInt(
+        pub.latestClicks
+      )} clicks into sales — ${pub.network} (${pub.region})`,
+      body: `Hi ${pub.publisherName} team,
+
+Thank you for sending strong traffic to our ${pub.network} (${
+        pub.region
+      }) program—you drove ${formatInt(pub.latestClicks)} clicks in ${
+        pub.latestMonthLabel
+      }!
+
+We noticed those clicks didn't convert into sales as expected (${
+        pub.latestTransactions
+      } recorded sales), which usually means either an expired offer is still live, a tracking parameter needs checking, or the landing page doesn't match what your visitors expect.
+
+Let's fix that together so your traffic earns properly:
+1. Double-check that your affiliate link & deeplinks are pointing to our highest-converting page.
+2. ${promoLine}
+3. ${bumpLine}
+
+Reply with the URL or placement you're using and I'll send over the best-converting offer link right away.
+
+Best regards,
+${sender}`,
+    };
+  }
+
+  if (pub.segment === 'rising') {
+    return {
+      subject: `Boosting your growth on ${pub.network} (${pub.region})`,
+      body: `Hi ${pub.publisherName} team,
+
+I noticed your steady progress on our ${pub.network} (${
+        pub.region
+      }) affiliate program—reaching ${formatCurrency(
+        pub.latestRevenue,
+        cur
+      )} in ${pub.latestMonthLabel}.
+
+We love working with growing partners and would love to help you scale from hundreds to thousands in monthly sales. ${promoLine}
+
+${bumpLine}
+
+Would you be open to testing a newsletter feature, homepage spot, or refreshed review placement this month? Let me know what assets or offers you need.
+
+Best regards,
+${sender}`,
+    };
+  }
+
+  return {
+    subject: `Partnership update & fresh offers — ${pub.network} (${pub.region})`,
+    body: `Hi ${pub.publisherName} team,
+
+Thank you for your continued partnership on our ${pub.network} (${
+      pub.region
+    }) affiliate program (${formatCurrency(pub.latestRevenue, cur)} in ${
+      pub.latestMonthLabel
+    }).
+
+We have updated offers and creatives available this month. ${promoLine}
+
+${bumpLine}
+
+Let me know if you'd like early access to upcoming campaigns or custom assets.
+
+Best regards,
+${sender}`,
+  };
+}

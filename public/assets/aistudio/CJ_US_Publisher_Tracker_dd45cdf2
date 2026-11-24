@@ -1,0 +1,24 @@
+How this workbook works - CJ (Aosom US)
+
+Every month (about 5 minutes):
+"1. Right-click the last month tab > Duplicate > rename it (example: ""November 2026""). Use the FULL month name, same as in Summary."
+2. In the new tab: select A2:N (all pasted rows) and delete them. Do NOT delete row 1 or the green columns P:V.
+"3. Paste the new CJ ""performance by publisher"" monthly report into A1 (headers + data)."
+"4. In that tab, change the yellow ""Month of this report"" date (X2) to the 1st of the new month."
+5. In Summary type the tab name (column A) and month (column B) in the next empty row. Summary and all analysis tabs fill in by themselves.
+"6. Open the new month tab and look at column V. If any row says ""ADD TO TREND LIST"", copy that publisher name to the next empty cell in column A of Publisher Trend."
+"7. Publisher Trend row 4 must show 0.00 for every month. If not, a publisher is missing from the list (step 6)."
+
+"Once in a while: download the latest ""cj_report"" (publisher list) and paste it into the Publishers tab from A1 (columns A:M). Columns N:O are formulas."
+
+IMPORTANT - how publishers are matched:
+"The CJ monthly report has the publisher NAME only (no ID). So the join date is found by matching the NAME with the cj_report. If one name has two IDs, the earliest Date Accepted is used."
+"If a name is spelled differently in the two files, it shows ""Not found""/""Unknown"" (example: Affvia, LLC). Check that publisher in CJ."
+"The ""Date Accepted"" 29-Sep-2025 belongs to about 300 publishers at once, so it is not their real join date (they joined on or before that day). They count as ""Old"" - this is fine."
+"A date can also be later than the first sales (publisher accepted again under new terms, e.g. ""Aosom US New Public Terms 7/1""). Those show as ""After month"" and are not counted as New."
+
+Analysis tabs (all formulas): Top 5 per Month | Top 10 All-Time | Watchlist (pick two months with the dropdown; rising stars; needs attention) | Publisher Trend (the engine).
+Rising star = joined in the last 6 months AND revenue at least 100 USD in the latest month. Change both numbers in Publisher Trend D2 and D3.
+This workbook is for CJ US (USD). CJ Romania (RO) needs its own copy of this workbook with its own reports.
+
+"Roman Urdu: Har mahine nayi tab banayein, report paste karein, mahine ki date daalein, Summary mein ek row add karein. Agar column V mein ""ADD TO TREND LIST"" aaye to wo naam Publisher Trend mein add karein."

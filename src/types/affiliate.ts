@@ -1,0 +1,175 @@
+export type SheetSourceType = 'google_sheet' | 'csv_import';
+
+export interface MonthlySummaryRow {
+  tabName: string;
+  monthLabel: string;
+  monthKey: string; // YYYY-MM for chronological sorting
+  totalRevenue: number;
+  totalCommission: number;
+  totalClicks: number;
+  transactions: number;
+  publishersListed: number;
+  publishersWithSales: number;
+  newPublishersRevenue: number;
+  oldPublishersRevenue: number;
+  newPublishersWithSales: number;
+  oldPublishersWithSales: number;
+  newShareOfRevenue: number; // 0..100 percentage
+  revenueChangePct: number | null; // percentage e.g. 34.6 or -34.7
+}
+
+export interface PublisherMonthlyRow {
+  sheetId: string;
+  tabName: string;
+  monthLabel: string;
+  monthKey: string;
+  publisherKey: string;
+  publisherName: string;
+  publisherId?: string;
+  email?: string;
+  country?: string;
+  mediaType?: string;
+  joinDate?: string;
+  revenue: number;
+  commission: number;
+  clicks: number;
+  transactions: number;
+  isNew?: boolean;
+  rawStatus?: string;
+}
+
+export interface TabInspection {
+  title: string;
+  rowCount: number;
+  detectedType:
+    | 'summary'
+    | 'monthly_publishers'
+    | 'master_publishers'
+    | 'publisher_directory'
+    | 'other';
+  monthLabel?: string;
+  headers: string[];
+  parsedRows: number;
+  columnMapping?: {
+    publisher?: string;
+    revenue?: string;
+    commission?: string;
+    clicks?: string;
+    transactions?: string;
+  };
+}
+
+export const CURRENT_PARSER_VERSION = 5;
+
+export interface LinkedSheet {
+  id: string;
+  sourceType: SheetSourceType;
+  spreadsheetId?: string;
+  url?: string;
+  name: string;
+  network: string;
+  region: string;
+  currency: string;
+  addedAt: string;
+  lastSyncedAt?: string;
+  syncStatus: 'idle' | 'syncing' | 'synced' | 'error';
+  syncError?: string;
+  parserVersion?: number;
+  needsResync?: boolean;
+  summaryRows: MonthlySummaryRow[];
+  publisherRows: PublisherMonthlyRow[];
+  tabs: TabInspection[];
+}
+
+export type PublisherSegment =
+  | 'dropped'
+  | 'rising'
+  | 'high_clicks'
+  | 'top'
+  | 'new'
+  | 'stable';
+
+export interface PublisherMonthlyPoint {
+  monthKey: string;
+  monthLabel: string;
+  revenue: number;
+  commission: number;
+  clicks: number;
+  transactions: number;
+  conversionRate: number;
+  isNew?: boolean;
+}
+
+export interface PublisherInsight {
+  uid: string;
+  sheetId: string;
+  sheetName: string;
+  network: string;
+  region: string;
+  currency: string;
+  publisherKey: string;
+  publisherName: string;
+  publisherId?: string;
+  email?: string;
+  country?: string;
+  mediaType?: string;
+  joinDate?: string;
+  joiningMonth?: string;
+  joiningMonthKey?: string;
+  segment: PublisherSegment;
+  secondaryFlags: PublisherSegment[];
+  reasonSummary: string;
+  recommendedAction: string;
+  history: PublisherMonthlyPoint[];
+  latestMonthKey: string;
+  latestMonthLabel: string;
+  latestRevenue: number;
+  prevRevenue: number;
+  peakRevenue: number;
+  peakMonthLabel: string;
+  avgPriorRevenue: number;
+  totalRevenue: number;
+  totalCommission: number;
+  latestClicks: number;
+  totalClicks: number;
+  latestTransactions: number;
+  totalTransactions: number;
+  conversionRate: number;
+  momChangePct: number | null;
+  dropFromPeakPct: number | null;
+  consecutiveZeroMonths: number;
+  consecutiveGrowthMonths: number;
+}
+
+export interface ThresholdConfig {
+  dropMinPriorRevenue: number; // e.g., 200
+  dropMinPct: number; // e.g., 40 (%)
+  risingMinRevenue: number; // e.g., 50
+  risingMaxRevenue: number; // e.g., 1500
+  highClicksMinClicks: number; // e.g., 150
+  highClicksMaxConversionPct: number; // e.g., 0.5 (%)
+  vipMinMonthlyRevenue: number; // e.g., 2000
+}
+
+export type OutreachStatus = 'sent' | 'follow_up' | 'replied' | 'resolved';
+
+export interface OutreachRecord {
+  contactedAt: string;
+  emailedDate?: string;
+  followUpDate?: string;
+  status?: OutreachStatus;
+  note: string;
+  segmentAtContact: PublisherSegment;
+  publisherName?: string;
+  publisherId?: string;
+  email?: string;
+  network?: string;
+  region?: string;
+}
+
+export interface FxRatesConfig {
+  EUR: number;
+  PLN: number;
+  GBP: number;
+  CAD: number;
+}

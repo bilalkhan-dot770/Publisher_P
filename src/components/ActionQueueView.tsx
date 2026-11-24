@@ -1,0 +1,733 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ArrowUpDown,
+  CheckCircle2,
+  Download,
+  Mail,
+  SlidersHorizontal,
+} from 'lucide-react';
+import {
+  OutreachRecord,
+  PublisherInsight,
+  PublisherSegment,
+  ThresholdConfig,
+} from '../types/affiliate';
+import {
+  DEFAULT_THRESHOLDS,
+  formatCurrency,
+  formatInt,
+} from '../utils/analyzer';
+
+interface ActionQueueViewProps {
+  insights: PublisherInsight[];
+  activeSegment: PublisherSegment | 'all';
+  onChangeSegment: (seg: PublisherSegment | 'all') => void;
+  thresholds: ThresholdConfig;
+  onChangeThresholds: (t: ThresholdConfig) => void;
+  outreachMap: Record<string, OutreachRecord>;
+  onOpenOutreach: (pub: PublisherInsight) => void;
+  onInspectPublisher: (pub: PublisherInsight) => void;
+  onOpenAddSheet: () => void;
+}
+
+type SortField =
+  | 'latestRevenue'
+  | 'prevRevenue'
+  | 'momChangePct'
+  | 'latestClicks'
+  | 'totalRevenue'
+  | 'avgPriorRevenue'
+  | 'joiningMonthKey';
+
+export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
+  insights,
+  activeSegment,
+  onChangeSegment,
+  thresholds,
+  onChangeThresholds,
+  outreachMap,
+  onOpenOutreach,
+  onInspectPublisher,
+  onOpenAddSheet,
+}) => {
+  const [showThresholds, setShowThresholds] = useState(false);
+  const [sortField, setSortField] = useState<SortField>('latestRevenue');
+  const [sortDesc, setSortDesc] = useState(true);
+  const [userSortedManually, setUserSortedManually] = useState(false);
+  const [hideContacted, setHideContacted] = useState(false);
+  const [onlyWithEmail, setOnlyWithEmail] = useState(false);
+
+  const counts = useMemo(() => {
+    const dropped = insights.filter((p) => p.segment === 'dropped').length;
+    const rising = insights.filter((p) => p.segment === 'rising').length;
+    const highClicks = insights.filter(
+      (p) =>
+        p.segment === 'high_clicks' ||
+        p.secondaryFlags.includes('high_clicks')
+    ).length;
+    const top = insights.filter((p) => p.segment === 'top').length;
+    const newPubs = insights.filter(
+      (p) => p.segment === 'new' || p.secondaryFlags.includes('new')
+    ).length;
+
+    return {
+      all: insights.length,
+      dropped,
+      rising,
+      high_clicks: highClicks,
+      top,
+      new: newPubs,
+    };
+  }, [insights]);
+
+  const filtered = useMemo(() => {
+    let list = insights;
+    if (activeSegment === 'high_clicks') {
+      list = list.filter(
+        (p) =>
+          p.segment === 'high_clicks' ||
+          p.secondaryFlags.includes('high_clicks')
+      );
+    } else if (activeSegment === 'new') {
+      list = list.filter(
+        (p) => p.segment === 'new' || p.secondaryFlags.includes('new')
+      );
+    } else if (activeSegment !== 'all') {
+      list = list.filter((p) => p.segment === activeSegment);
+    }
+
+    if (hideContacted) {
+      list = list.filter((p) => !outreachMap[p.uid]);
+    }
+    if (onlyWithEmail) {
+      list = list.filter((p) => Boolean(p.email));
+    }
+
+    const effectiveField: SortField =
+      !userSortedManually && activeSegment === 'dropped'
+        ? 'avgPriorRevenue'
+        : !userSortedManually && activeSegment === 'high_clicks'
+          ? 'latestClicks'
+          : sortField;
+
+    return [...list].sort((a, b) => {
+      if (effectiveField === 'joiningMonthKey') {
+        const ka = a.joiningMonthKey || '';
+        const kb = b.joiningMonthKey || '';
+        if (!ka && !kb) return 0;
+        if (!ka) return 1;
+        if (!kb) return -1;
+        return sortDesc ? kb.localeCompare(ka) : ka.localeCompare(kb);
+      }
+      const va = a[effectiveField] ?? -999999;
+      const vb = b[effectiveField] ?? -999999;
+      return sortDesc ? Number(vb) - Number(va) : Number(va) - Number(vb);
+    });
+  }, [
+    insights,
+    activeSegment,
+    hideContacted,
+    onlyWithEmail,
+    outreachMap,
+    sortField,
+    sortDesc,
+    userSortedManually,
+  ]);
+
+  const headerMonths = useMemo(() => {
+    const latestSet = new Set<string>();
+    const prevSet = new Set<string>();
+    for (const p of filtered) {
+      if (p.history.length > 0) {
+        latestSet.add(p.history[p.history.length - 1].monthLabel);
+      }
+      if (p.history.length > 1) {
+        prevSet.add(p.history[p.history.length - 2].monthLabel);
+      }
+    }
+    const short = (lbl: string) => lbl.replace(/^(\w{3})\w+\s+(\d{4})$/, '$1 $2');
+    return {
+      latest: latestSet.size === 1 ? short(Array.from(latestSet)[0]) : null,
+      prev: prevSet.size === 1 ? short(Array.from(prevSet)[0]) : null,
+    };
+  }, [filtered]);
+
+  const toggleSort = (field: SortField) => {
+    setUserSortedManually(true);
+    if (sortField === field) {
+      setSortDesc(!sortDesc);
+    } else {
+      setSortField(field);
+      setSortDesc(true);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const headers = [
+      'Publisher Name',
+      'Publisher ID',
+      'Joining Month',
+      'Email',
+      'Network',
+      'Region',
+      'Media Type',
+      'Country',
+      'Segment',
+      'Latest Month',
+      'Prev Month Sales',
+      'Latest Month Sales',
+      'All-Time Sales',
+      'MoM Change %',
+      'Latest Clicks',
+      'Latest Orders',
+      'CR %',
+      'Reason Flagged',
+      'Contacted',
+    ];
+    const rows = filtered.map((p) => [
+      p.publisherName,
+      p.publisherId || '',
+      p.joiningMonth || p.joinDate || '',
+      p.email || '',
+      p.network,
+      p.region,
+      p.mediaType || '',
+      p.country || '',
+      p.segment,
+      p.latestMonthLabel,
+      p.prevRevenue.toFixed(2),
+      p.latestRevenue.toFixed(2),
+      p.totalRevenue.toFixed(2),
+      p.momChangePct !== null ? `${p.momChangePct}%` : '',
+      String(p.latestClicks),
+      String(p.latestTransactions),
+      `${p.conversionRate}%`,
+      p.reasonSummary,
+      outreachMap[p.uid] ? `Yes (${outreachMap[p.uid].contactedAt})` : 'No',
+    ]);
+
+    const csvContent = [headers, ...rows]
+      .map((r) =>
+        r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')
+      )
+      .join('\n');
+
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `publishers-${activeSegment}-${new Date()
+      .toISOString()
+      .slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const tabs: Array<{
+    id: PublisherSegment | 'all';
+    label: string;
+    count: number;
+  }> = [
+    { id: 'all', label: 'All Publishers', count: counts.all },
+    { id: 'dropped', label: 'Dropped & Zero', count: counts.dropped },
+    { id: 'rising', label: 'Rising (Boost)', count: counts.rising },
+    {
+      id: 'high_clicks',
+      label: 'High Clicks · 0 Sales',
+      count: counts.high_clicks,
+    },
+    { id: 'top', label: 'Top VIPs', count: counts.top },
+    { id: 'new', label: 'New', count: counts.new },
+  ];
+
+  const segmentLabel = (seg: PublisherSegment) => {
+    switch (seg) {
+      case 'dropped':
+        return <span className="text-red-700 font-medium">Dropped / Zero</span>;
+      case 'rising':
+        return (
+          <span className="text-emerald-700 font-medium">Rising · Boost</span>
+        );
+      case 'high_clicks':
+        return (
+          <span className="text-amber-700 font-medium">
+            High Clicks · Low Sales
+          </span>
+        );
+      case 'top':
+        return <span className="text-blue-700 font-medium">Top VIP</span>;
+      case 'new':
+        return <span className="text-slate-700 font-medium">New</span>;
+      default:
+        return <span className="text-slate-500">Stable</span>;
+    }
+  };
+
+  if (insights.length === 0) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-12 text-center">
+        <h2 className="text-lg font-semibold text-slate-900">
+          No publisher-level tabs loaded for the current filters
+        </h2>
+        <p className="text-sm text-slate-600 mt-2 max-w-lg mx-auto">
+          Ensure your Google Sheet is synced with monthly publisher tabs (e.g.
+          March 2026 – October 2026), or adjust your active filters above.
+        </p>
+        <button
+          type="button"
+          onClick={onOpenAddSheet}
+          className="mt-5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
+        >
+          Link Google Sheet or Upload Monthly CSVs
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Segmented Tabs + Controls */}
+      <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          {tabs.map((t) => {
+            const isActive = activeSegment === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setUserSortedManually(false);
+                  onChangeSegment(t.id);
+                }}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  isActive
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t.label}{' '}
+                <span className="font-mono tabular-nums text-slate-400 ml-1">
+                  {t.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer select-none px-1.5">
+            <input
+              type="checkbox"
+              checked={onlyWithEmail}
+              onChange={(e) => setOnlyWithEmail(e.target.checked)}
+              className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+            />
+            Has email
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer select-none px-1.5">
+            <input
+              type="checkbox"
+              checked={hideContacted}
+              onChange={(e) => setHideContacted(e.target.checked)}
+              className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+            />
+            Hide contacted
+          </label>
+          <button
+            type="button"
+            onClick={() => setShowThresholds(!showThresholds)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              showThresholds
+                ? 'bg-blue-50 border-blue-200 text-blue-700'
+                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            Rules
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            disabled={filtered.length === 0}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export CSV
+          </button>
+        </div>
+      </div>
+
+      {/* Collapsible Threshold Tuner */}
+      {showThresholds && (
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h4 className="text-xs font-semibold text-slate-900">
+                Detection Thresholds
+              </h4>
+              <p className="text-xs text-slate-500">
+                Adjust when publishers get flagged as Dropped, Rising, or High
+                Clicks / Low Sales
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onChangeThresholds(DEFAULT_THRESHOLDS)}
+              className="text-xs font-medium text-blue-700 hover:underline cursor-pointer"
+            >
+              Reset defaults
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+            <label className="space-y-1">
+              <span className="text-slate-600 block">Drop min prior rev</span>
+              <input
+                type="number"
+                value={thresholds.dropMinPriorRevenue}
+                onChange={(e) =>
+                  onChangeThresholds({
+                    ...thresholds,
+                    dropMinPriorRevenue: Math.max(0, Number(e.target.value)),
+                  })
+                }
+                className="w-full h-8 px-2.5 border border-slate-200 rounded-md font-mono tabular-nums"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-slate-600 block">Drop % threshold</span>
+              <input
+                type="number"
+                value={thresholds.dropMinPct}
+                onChange={(e) =>
+                  onChangeThresholds({
+                    ...thresholds,
+                    dropMinPct: Math.max(5, Math.min(99, Number(e.target.value))),
+                  })
+                }
+                className="w-full h-8 px-2.5 border border-slate-200 rounded-md font-mono tabular-nums"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-slate-600 block">Rising min rev</span>
+              <input
+                type="number"
+                value={thresholds.risingMinRevenue}
+                onChange={(e) =>
+                  onChangeThresholds({
+                    ...thresholds,
+                    risingMinRevenue: Math.max(0, Number(e.target.value)),
+                  })
+                }
+                className="w-full h-8 px-2.5 border border-slate-200 rounded-md font-mono tabular-nums"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-slate-600 block">Rising max rev</span>
+              <input
+                type="number"
+                value={thresholds.risingMaxRevenue}
+                onChange={(e) =>
+                  onChangeThresholds({
+                    ...thresholds,
+                    risingMaxRevenue: Math.max(100, Number(e.target.value)),
+                  })
+                }
+                className="w-full h-8 px-2.5 border border-slate-200 rounded-md font-mono tabular-nums"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-slate-600 block">High-click min clicks</span>
+              <input
+                type="number"
+                value={thresholds.highClicksMinClicks}
+                onChange={(e) =>
+                  onChangeThresholds({
+                    ...thresholds,
+                    highClicksMinClicks: Math.max(10, Number(e.target.value)),
+                  })
+                }
+                className="w-full h-8 px-2.5 border border-slate-200 rounded-md font-mono tabular-nums"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-slate-600 block">VIP min monthly rev</span>
+              <input
+                type="number"
+                value={thresholds.vipMinMonthlyRevenue}
+                onChange={(e) =>
+                  onChangeThresholds({
+                    ...thresholds,
+                    vipMinMonthlyRevenue: Math.max(100, Number(e.target.value)),
+                  })
+                }
+                className="w-full h-8 px-2.5 border border-slate-200 rounded-md font-mono tabular-nums"
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* High-Density Publishers Table */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                <th className="py-2.5 px-4">Publisher Name</th>
+                <th className="py-2.5 px-3">Publisher ID</th>
+                <th className="py-2.5 px-3">Network &amp; Region</th>
+                <th className="py-2.5 px-3">Trend</th>
+                <th className="py-2.5 px-3">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('joiningMonthKey')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+                  >
+                    Joining Month
+                    <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('prevRevenue')}
+                    className="inline-flex flex-col items-end hover:text-slate-900 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      Prev Month
+                      <ArrowUpDown className="w-3 h-3" />
+                    </span>
+                    {headerMonths.prev && (
+                      <span className="text-[10px] font-normal text-slate-400">
+                        {headerMonths.prev}
+                      </span>
+                    )}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('latestRevenue')}
+                    className="inline-flex flex-col items-end hover:text-slate-900 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      Latest Sales
+                      <ArrowUpDown className="w-3 h-3" />
+                    </span>
+                    {headerMonths.latest && (
+                      <span className="text-[10px] font-normal text-slate-400">
+                        {headerMonths.latest}
+                      </span>
+                    )}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('totalRevenue')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                  >
+                    Total Sales
+                    <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('momChangePct')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                  >
+                    MoM %
+                    <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('latestClicks')}
+                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                  >
+                    Clicks / Orders
+                    <ArrowUpDown className="w-3 h-3" />
+                  </button>
+                </th>
+                <th className="py-2.5 px-3">Insight &amp; Flag</th>
+                <th className="py-2.5 px-4 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-xs">
+              {filtered.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={12}
+                    className="py-10 text-center text-sm text-slate-500"
+                  >
+                    No publishers match this filter right now. Try switching
+                    tabs or adjusting detection rules.
+                  </td>
+                </tr>
+              ) : (
+                filtered.slice(0, 200).map((pub) => {
+                  const maxH = Math.max(
+                    1,
+                    ...pub.history.map((h) => h.revenue)
+                  );
+                  const recentHistory = pub.history.slice(-6);
+                  const contacted = outreachMap[pub.uid];
+
+                  return (
+                    <tr
+                      key={pub.uid}
+                      className="hover:bg-slate-50 transition-colors"
+                    >
+                      <td className="py-2.5 px-4 max-w-[220px]">
+                        <button
+                          type="button"
+                          onClick={() => onInspectPublisher(pub)}
+                          title="Open full monthly report for this publisher"
+                          className="font-medium text-slate-900 hover:text-blue-700 hover:underline truncate text-[13px] block max-w-full text-left cursor-pointer"
+                        >
+                          {pub.publisherName}
+                        </button>
+                        {(pub.mediaType || pub.country || pub.email) && (
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {[pub.mediaType, pub.country, pub.email]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                        {pub.publisherId || '—'}
+                      </td>
+
+                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-700 font-medium">
+                        {pub.network} {pub.region}
+                      </td>
+
+                      <td className="py-2.5 px-3">
+                        <div
+                          className="flex items-end gap-0.5 h-6 w-20"
+                          title={recentHistory
+                            .map(
+                              (h) =>
+                                `${h.monthLabel}: ${formatCurrency(
+                                  h.revenue,
+                                  pub.currency
+                                )}`
+                            )
+                            .join(' | ')}
+                        >
+                          {recentHistory.map((h) => {
+                            const pct =
+                              maxH > 0 ? Math.round((h.revenue / maxH) * 100) : 0;
+                            return (
+                              <div
+                                key={h.monthKey}
+                                className={`flex-1 rounded-t-xs ${
+                                  h.revenue === 0
+                                    ? 'bg-slate-200'
+                                    : pub.segment === 'dropped'
+                                      ? 'bg-red-500'
+                                      : pub.segment === 'rising'
+                                        ? 'bg-emerald-500'
+                                        : 'bg-blue-600'
+                                }`}
+                                style={{ height: `${Math.max(10, pct)}%` }}
+                              />
+                            );
+                          })}
+                        </div>
+                      </td>
+
+                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-700 font-mono text-[11px]">
+                        {pub.joiningMonth || pub.joinDate || '—'}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                        {formatCurrency(pub.prevRevenue, pub.currency)}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                        {formatCurrency(pub.latestRevenue, pub.currency)}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                        {formatCurrency(pub.totalRevenue, pub.currency)}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                        {pub.momChangePct === null ? (
+                          <span className="text-slate-400">—</span>
+                        ) : (
+                          <span
+                            className={
+                              pub.momChangePct >= 0
+                                ? 'text-emerald-700 font-medium'
+                                : 'text-red-600 font-medium'
+                            }
+                          >
+                            {pub.momChangePct >= 0 ? '+' : ''}
+                            {pub.momChangePct.toFixed(1)}%
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                        <div className="text-slate-800">
+                          {formatInt(pub.latestClicks)} clk
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {formatInt(pub.latestTransactions)} ord ·{' '}
+                          {pub.conversionRate.toFixed(1)}%
+                        </div>
+                      </td>
+
+                      <td className="py-2.5 px-3 max-w-[250px]">
+                        <div>{segmentLabel(pub.segment)}</div>
+                        <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                          {pub.reasonSummary}
+                        </div>
+                      </td>
+
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2">
+                          {contacted && (
+                            <span
+                              title={`Contacted on ${new Date(
+                                contacted.contactedAt
+                              ).toLocaleDateString()}`}
+                              className="text-emerald-700 inline-flex items-center gap-1 text-[11px]"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Sent
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onOpenOutreach(pub)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors cursor-pointer"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                            Analyze / Email
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+        {filtered.length > 200 && (
+          <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 text-xs text-slate-500">
+            Showing top 200 of {filtered.length} publishers. Narrow with search,
+            network, or region filters, or Export CSV for the full list.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
