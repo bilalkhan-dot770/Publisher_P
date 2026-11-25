@@ -1,5 +1,6 @@
 import {
   CURRENT_PARSER_VERSION,
+  DirectoryPublisher,
   LinkedSheet,
   MonthlySummaryRow,
   PublisherMonthlyRow,
@@ -122,7 +123,12 @@ export function inferMetaFromTitle(title: string): {
   ) {
     region = 'UK';
     currency = '£';
-  } else if (hasToken(t, 'de') || t.includes('germany') || t.includes('dach')) {
+  } else if (
+    hasToken(t, 'de') ||
+    t.includes('germany') ||
+    t.includes('dach') ||
+    t.includes('11684')
+  ) {
     region = 'DE';
     currency = '€';
   } else if (hasToken(t, 'it') || t.includes('italy')) {
@@ -298,6 +304,21 @@ export function parseJoinDateMonth(
           monthLabel: `${MONTH_NAMES[m - 1]} ${y}`,
         };
       }
+    }
+  }
+
+  // DD/MM/YY or MM/DD/YY (2-digit year)
+  const shortSlashMatch = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2})$/);
+  if (shortSlashMatch) {
+    const a = Number(shortSlashMatch[1]);
+    const b = Number(shortSlashMatch[2]);
+    const y = 2000 + Number(shortSlashMatch[3]);
+    const m = a > 12 ? b : a;
+    if (y >= 2015 && y <= 2040 && m >= 1 && m <= 12) {
+      return {
+        monthKey: `${y}-${String(m).padStart(2, '0')}`,
+        monthLabel: `${MONTH_NAMES[m - 1]} ${y}`,
+      };
     }
   }
 
@@ -747,6 +768,7 @@ export function parseSummaryRows(
 }
 
 interface DirectoryEntry {
+  publisherName: string;
   joinDate?: string;
   email?: string;
   country?: string;
@@ -760,7 +782,9 @@ function parsePublisherDirectory(grid: string[][]): Map<string, DirectoryEntry> 
     'publisher',
     'partner',
     'date accepted',
+    'date of joining',
     'join date',
+    'joining',
     'cid',
     'website',
   ]);
@@ -795,10 +819,13 @@ function parsePublisherDirectory(grid: string[][]): Map<string, DirectoryEntry> 
   const colJoin = findColumnIndex(
     headers,
     [
+      'date of joining',
+      'joining date',
+      'date joined',
+      'joined date',
       'date accepted',
       'join date',
-      'date joined',
-      'joining date',
+      'date of join',
       'joining month',
       'join month',
       'joined month',
@@ -807,9 +834,10 @@ function parsePublisherDirectory(grid: string[][]): Map<string, DirectoryEntry> 
       'approval date',
       'accepted date',
       'start date',
+      'relationship start',
       'accepted',
     ],
-    ['accepted', 'join', 'membership', 'approval date']
+    ['date of joining', 'joining', 'accepted', 'join', 'membership', 'approval date']
   );
   const colEmail = findColumnIndex(headers, ['email', 'publisher email', 'contact email', 'e mail'], ['email']);
   const colCountry = findColumnIndex(headers, ['country', 'primary region', 'region'], ['country']);
@@ -825,8 +853,12 @@ function parsePublisherDirectory(grid: string[][]): Map<string, DirectoryEntry> 
     const row = grid[r];
     if (!row) continue;
     const name = String(row[colName] ?? '').trim();
-    if (!name) continue;
-    const key = name.toLowerCase().replace(/\s+/g, ' ').trim();
+    if (!name || /^\d+\.\d+$/.test(name)) continue;
+    const lowerN = name.toLowerCase();
+    if (lowerN === 'total' || lowerN === 'totals' || lowerN === 'grand total') {
+      continue;
+    }
+    const key = lowerN.replace(/\s+/g, ' ').trim();
     const joinDate = colJoin !== -1 ? String(row[colJoin] ?? '').trim() : undefined;
     const email = colEmail !== -1 ? String(row[colEmail] ?? '').trim() : undefined;
     const country = colCountry !== -1 ? String(row[colCountry] ?? '').trim() : undefined;
@@ -836,6 +868,7 @@ function parsePublisherDirectory(grid: string[][]): Map<string, DirectoryEntry> 
     const existing = map.get(key);
     if (!existing) {
       map.set(key, {
+        publisherName: name,
         joinDate: joinDate || undefined,
         email: email && email.includes('@') ? email : undefined,
         country: country || undefined,
@@ -844,6 +877,10 @@ function parsePublisherDirectory(grid: string[][]): Map<string, DirectoryEntry> 
       });
     } else {
       map.set(key, {
+        publisherName:
+          name.length > existing.publisherName.length
+            ? name
+            : existing.publisherName,
         joinDate: existing.joinDate || joinDate || undefined,
         email: existing.email || (email && email.includes('@') ? email : undefined),
         country: existing.country || country || undefined,
@@ -969,10 +1006,13 @@ export function parsePublisherTabRows(
   const colJoinDate = findColumnIndex(
     headers,
     [
-      'join date',
-      'date joined',
-      'date accepted',
+      'date of joining',
       'joining date',
+      'date joined',
+      'joined date',
+      'join date',
+      'date accepted',
+      'date of join',
       'joining month',
       'join month',
       'joined month',
@@ -980,8 +1020,9 @@ export function parsePublisherTabRows(
       'membership date',
       'approval date',
       'accepted date',
+      'start date',
     ],
-    ['join date', 'date joined', 'date accepted', 'joining', 'join month', 'joined', 'membership']
+    ['date of joining', 'join date', 'date joined', 'date accepted', 'joining', 'join month', 'joined', 'membership']
   );
   const colMonth = findColumnIndex(
     headers,
@@ -1080,7 +1121,7 @@ export function parsePublisherTabRows(
         : undefined;
 
     if (isNew === undefined && joinDate) {
-      const joinMonth = parseMonthInfo(joinDate);
+      const joinMonth = parseJoinDateMonth(joinDate);
       if (joinMonth && joinMonth.monthKey === rowMonth.monthKey) {
         isNew = true;
       }
@@ -1303,6 +1344,7 @@ export async function syncGoogleSpreadsheet(
         if (!existing) directory.set(k, v);
         else {
           directory.set(k, {
+            publisherName: existing.publisherName || v.publisherName,
             joinDate: existing.joinDate || v.joinDate,
             email: existing.email || v.email,
             country: existing.country || v.country,
@@ -1335,6 +1377,8 @@ export async function syncGoogleSpreadsheet(
       lower === 'partners' ||
       lower === 'cj_report' ||
       lower.includes('publisher list') ||
+      lower.includes('joined publisher') ||
+      lower.includes('publisher roster') ||
       lower.includes('directory');
 
     if (isDirectoryTab) {
@@ -1345,6 +1389,7 @@ export async function syncGoogleSpreadsheet(
         if (!existing) directory.set(k, v);
         else {
           directory.set(k, {
+            publisherName: existing.publisherName || v.publisherName,
             joinDate: existing.joinDate || v.joinDate,
             email: existing.email || v.email,
             country: existing.country || v.country,
@@ -1403,6 +1448,25 @@ export async function syncGoogleSpreadsheet(
     );
     if (parsed.rows.length > 0) {
       publisherRows = [...publisherRows, ...parsed.rows];
+    } else if (!fallbackMonth) {
+      // Fallback: non-month tab that didn't match sales columns may still be a Publisher Roster with Date of Joining
+      const fallbackDir = parsePublisherDirectory(grid);
+      if (fallbackDir.size > 0) {
+        for (const [k, v] of fallbackDir.entries()) {
+          const existing = directory.get(k);
+          if (!existing) directory.set(k, v);
+          else {
+            directory.set(k, {
+              publisherName: existing.publisherName || v.publisherName,
+              joinDate: existing.joinDate || v.joinDate,
+              email: existing.email || v.email,
+              country: existing.country || v.country,
+              mediaType: existing.mediaType || v.mediaType,
+              publisherId: existing.publisherId || v.publisherId,
+            });
+          }
+        }
+      }
     }
     tabsInspection.push({
       title,
@@ -1414,6 +1478,55 @@ export async function syncGoogleSpreadsheet(
       columnMapping: parsed.columnMapping,
     });
   }
+
+  // Build deduplicated directoryPublishers list (including publishers with Date of Joining who may have 0 sales yet)
+  const dirPubMap = new Map<string, DirectoryPublisher>();
+  for (const [k, d] of directory.entries()) {
+    const parsedJoin = parseJoinDateMonth(d.joinDate);
+    dirPubMap.set(k, {
+      publisherKey: k,
+      publisherName: d.publisherName,
+      publisherId: d.publisherId,
+      joinDate: d.joinDate,
+      joiningMonthKey: parsedJoin?.monthKey,
+      joiningMonthLabel: parsedJoin?.monthLabel,
+      email: d.email,
+      country: d.country,
+      mediaType: d.mediaType,
+    });
+  }
+  for (const r of publisherRows) {
+    const nameKey = r.publisherName.toLowerCase().replace(/\s+/g, ' ').trim();
+    const existing = dirPubMap.get(nameKey);
+    const parsedJoin = parseJoinDateMonth(r.joinDate);
+    if (!existing) {
+      if (r.joinDate || r.publisherId) {
+        dirPubMap.set(nameKey, {
+          publisherKey: r.publisherKey,
+          publisherName: r.publisherName,
+          publisherId: r.publisherId,
+          joinDate: r.joinDate,
+          joiningMonthKey: parsedJoin?.monthKey,
+          joiningMonthLabel: parsedJoin?.monthLabel,
+          email: r.email,
+          country: r.country,
+          mediaType: r.mediaType,
+        });
+      }
+    } else {
+      dirPubMap.set(nameKey, {
+        ...existing,
+        publisherId: existing.publisherId || r.publisherId,
+        joinDate: existing.joinDate || r.joinDate,
+        joiningMonthKey: existing.joiningMonthKey || parsedJoin?.monthKey,
+        joiningMonthLabel: existing.joiningMonthLabel || parsedJoin?.monthLabel,
+        email: existing.email || r.email,
+        country: existing.country || r.country,
+        mediaType: existing.mediaType || r.mediaType,
+      });
+    }
+  }
+  const directoryPublishers = Array.from(dirPubMap.values());
 
   const synthesizedSummary =
     publisherRows.length > 0
@@ -1489,24 +1602,54 @@ export async function syncGoogleSpreadsheet(
     }
   }
 
-  const resolvedRegion =
+  let resolvedNetwork =
+    sheet.network === 'Auto-detect'
+      ? inferred.network || 'Custom'
+      : sheet.network;
+
+  let resolvedRegion =
     sheet.region === 'Auto-detect' || sheet.region === 'Global'
       ? inferred.region || sheet.region
       : sheet.region;
 
-  const resolvedCurrency =
+  // Detect AWIN DE (e.g. Advertiser 11684 or German publisher roster) when sheet title is generic like "AWIN_Publisher_Tracker"
+  if (
+    resolvedNetwork === 'AWIN' &&
+    (resolvedRegion === 'Global' || resolvedRegion === 'Auto-detect')
+  ) {
+    const bannerText = tabTitles
+      .flatMap((t) => (allGrids[t] || []).slice(0, 4).flat())
+      .join(' ')
+      .toLowerCase();
+    const hasDeBanner =
+      bannerText.includes('11684') ||
+      hasToken(bannerText, 'de') ||
+      bannerText.includes('germany');
+    const dePubCount = publisherRows.filter(
+      (r) =>
+        /\bgmbh\b|\-\s*de\b|atolls\s*de|alleaktionscode/i.test(r.publisherName) ||
+        r.country === 'DE' ||
+        r.country === 'Germany'
+    ).length;
+    if (hasDeBanner || dePubCount >= 2) {
+      resolvedRegion = 'DE';
+    }
+  }
+
+  let resolvedCurrency =
     sheet.currency === 'Auto' ||
     (sheet.region === 'Global' && inferred.currency)
       ? inferred.currency || '$'
       : sheet.currency;
 
+  if (resolvedNetwork === 'AWIN' && resolvedRegion === 'DE') {
+    resolvedCurrency = '€';
+  }
+
   return {
     ...sheet,
     name: sheet.name === 'Untitled Sheet' ? sheetTitle : sheet.name,
-    network:
-      sheet.network === 'Auto-detect'
-        ? inferred.network || 'Custom'
-        : sheet.network,
+    network: resolvedNetwork,
     region: resolvedRegion === 'Auto-detect' ? 'Global' : resolvedRegion,
     currency: resolvedCurrency === 'Auto' ? '$' : resolvedCurrency,
     lastSyncedAt: new Date().toISOString(),
@@ -1516,6 +1659,7 @@ export async function syncGoogleSpreadsheet(
     needsResync: false,
     summaryRows: dedupedSummary,
     publisherRows,
+    directoryPublishers,
     tabs: tabsInspection,
   };
 }

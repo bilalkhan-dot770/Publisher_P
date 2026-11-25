@@ -10,7 +10,8 @@ import { OutreachLogView } from './components/OutreachLogView';
 import { OverviewView } from './components/OverviewView';
 import { PublisherDetailView } from './components/PublisherDetailView';
 import { SheetsManagerView } from './components/SheetsManagerView';
-import { ActiveTab, TopBar } from './components/TopBar';
+import { TopBar, ActiveTab } from './components/TopBar';
+import { TopRegionsView } from './components/TopRegionsView';
 import { DEFAULT_FX_RATES, UsdSummaryView } from './components/UsdSummaryView';
 import { getInitialAttachedSheet } from './data/initialTracker';
 import {
@@ -34,6 +35,7 @@ import {
   ThresholdConfig,
 } from './types/affiliate';
 import { analyzePublishers, DEFAULT_THRESHOLDS } from './utils/analyzer';
+import { buildNewJoinedPublishers } from './utils/newPublishers';
 
 const STORAGE_SHEETS_KEY = 'affiliatepulse_sheets_v1';
 const STORAGE_THRESHOLDS_KEY = 'affiliatepulse_thresholds_v1';
@@ -83,6 +85,28 @@ function loadSavedSheets(): LinkedSheet[] {
               r.transactions > 0 ||
               r.publishersWithSales > 0
           );
+
+          // Ensure AWIN DE (Advertiser 11684 / German publisher sheets) always uses DE + € instead of Global + $
+          const isAwinDeSheet =
+            updated.network === 'AWIN' &&
+            (updated.region === 'DE' ||
+              ((updated.region === 'Global' || updated.region === 'Auto-detect') &&
+                (updated.name.includes('11684') ||
+                  cleanPubs.filter(
+                    (r) =>
+                      /\bgmbh\b|\-\s*de\b|atolls\s*de|alleaktionscode/i.test(
+                        r.publisherName
+                      ) ||
+                      r.country === 'DE' ||
+                      r.country === 'Germany'
+                  ).length >= 2)));
+          if (isAwinDeSheet) {
+            updated = {
+              ...updated,
+              region: 'DE',
+              currency: '€',
+            };
+          }
 
           const isOutdated = (updated.parserVersion || 1) < CURRENT_PARSER_VERSION;
           return {
@@ -135,7 +159,8 @@ export default function App() {
   const [selectedNetwork, setSelectedNetwork] = useState<string>('all');
   const [selectedRegion, setSelectedRegion] = useState<string>('all');
   const [selectedSheetId, setSelectedSheetId] = useState<string>('all');
-  const [selectedMonth, setSelectedMonth] = useState<string>('all');
+  const [selectedYear, setSelectedYear] = useState<string>('all');
+  const [selectedMonths, setSelectedMonths] = useState<string[]>([]);
   const [selectedMediaType, setSelectedMediaType] = useState<string>('all');
   const [selectedTier, setSelectedTier] = useState<RevenueTierFilter>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -401,7 +426,7 @@ export default function App() {
     });
   }, [sheets, selectedNetwork, selectedRegion, selectedSheetId]);
 
-  const availableMonths = useMemo(() => {
+  const allAvailableMonths = useMemo(() => {
     const map = new Map<string, string>();
     for (const s of filteredSheets) {
       for (const r of s.summaryRows) {
@@ -430,19 +455,83 @@ export default function App() {
       .map(([monthKey, monthLabel]) => ({ monthKey, monthLabel }));
   }, [filteredSheets]);
 
+  const availableYears = useMemo(() => {
+    return Array.from(
+      new Set(allAvailableMonths.map((m) => m.monthKey.slice(0, 4)))
+    ).sort();
+  }, [allAvailableMonths]);
+
+  const availableMonths = useMemo(() => {
+    if (selectedYear === 'all') return allAvailableMonths;
+    return allAvailableMonths.filter((m) =>
+      m.monthKey.startsWith(`${selectedYear}-`)
+    );
+  }, [allAvailableMonths, selectedYear]);
+
   useEffect(() => {
     if (
-      selectedMonth !== 'all' &&
-      !availableMonths.some((m) => m.monthKey === selectedMonth)
+      selectedYear !== 'all' &&
+      !availableYears.includes(selectedYear)
     ) {
-      setSelectedMonth('all');
+      setSelectedYear('all');
     }
-  }, [availableMonths, selectedMonth]);
+  }, [availableYears, selectedYear]);
 
-  // Analyzed publisher insights across filtered sheets & focal month
+  useEffect(() => {
+    if (selectedMonths.length === 0) return;
+    const valid = new Set(availableMonths.map((m) => m.monthKey));
+    const filtered = selectedMonths.filter((k) => valid.has(k));
+    if (filtered.length !== selectedMonths.length) {
+      setSelectedMonths(filtered);
+    }
+  }, [availableMonths, selectedMonths]);
+
+  const activeMonthKeys = useMemo(() => {
+    if (selectedMonths.length > 0) {
+      return [...selectedMonths].sort();
+    }
+    if (selectedYear !== 'all') {
+      return availableMonths.map((m) => m.monthKey);
+    }
+    return [];
+  }, [selectedMonths, selectedYear, availableMonths]);
+
+  const focalMonthKey =
+    activeMonthKeys.length > 0
+      ? activeMonthKeys[activeMonthKeys.length - 1]
+      : 'all';
+
+  const singleSelectedMonth =
+    activeMonthKeys.length === 1 ? activeMonthKeys[0] : 'all';
+
+  const handleSelectSingleMonth = (monthKey: string) => {
+    if (monthKey === 'all') {
+      setSelectedMonths([]);
+    } else {
+      setSelectedMonths([monthKey]);
+    }
+  };
+
+  // Sheets sliced to activeMonthKeys for Overview & Monthly Trends matrix
+  const displayFilteredSheets = useMemo(() => {
+    if (activeMonthKeys.length === 0) return filteredSheets;
+    const activeSet = new Set(activeMonthKeys);
+    return filteredSheets.map((s) => ({
+      ...s,
+      summaryRows: s.summaryRows.filter((r) => activeSet.has(r.monthKey)),
+    }));
+  }, [filteredSheets, activeMonthKeys]);
+
+  // Analyzed publisher insights across filtered sheets & active months
   const allInsights = useMemo(
-    () => analyzePublishers(filteredSheets, thresholds, selectedMonth),
-    [filteredSheets, thresholds, selectedMonth]
+    () =>
+      analyzePublishers(
+        filteredSheets,
+        thresholds,
+        focalMonthKey,
+        activeMonthKeys.length > 0 ? activeMonthKeys : undefined
+      ),
+    [filteredSheets, thresholds, focalMonthKey, activeMonthKeys]
   );
 
   // Uncut full-month history across all sheets for single-publisher deep-dive
@@ -450,6 +539,47 @@ export default function App() {
     () => analyzePublishers(sheets, thresholds, 'all'),
     [sheets, thresholds]
   );
+
+  // Month-by-month New Publishers Joined across all sheets (including 0-sale directory partners)
+  const joinedPublishersData = useMemo(
+    () =>
+      buildNewJoinedPublishers(filteredSheets, allInsights, {
+        activeMonthKeys:
+          activeMonthKeys.length > 0 ? activeMonthKeys : undefined,
+        searchQuery,
+      }),
+    [filteredSheets, allInsights, activeMonthKeys, searchQuery]
+  );
+
+  const latestJoinSummary = useMemo(() => {
+    const targetMonthKey =
+      singleSelectedMonth !== 'all'
+        ? singleSelectedMonth
+        : focalMonthKey !== 'all'
+          ? focalMonthKey
+          : allAvailableMonths[allAvailableMonths.length - 1]?.monthKey ||
+            joinedPublishersData.byMonth[0]?.monthKey ||
+            '';
+    const count = targetMonthKey
+      ? joinedPublishersData.countByMonth.get(targetMonthKey) || 0
+      : joinedPublishersData.allJoined.length;
+    const label =
+      allAvailableMonths.find((m) => m.monthKey === targetMonthKey)
+        ?.monthLabel ||
+      joinedPublishersData.byMonth.find((g) => g.monthKey === targetMonthKey)
+        ?.monthLabel ||
+      'Latest Month';
+    return {
+      count,
+      label,
+      total: joinedPublishersData.allJoined.length,
+    };
+  }, [
+    singleSelectedMonth,
+    focalMonthKey,
+    allAvailableMonths,
+    joinedPublishersData,
+  ]);
 
   const inspectedPublisher = useMemo(() => {
     if (!inspectedPublisherUid) return null;
@@ -508,7 +638,8 @@ export default function App() {
     setSelectedNetwork('all');
     setSelectedRegion('all');
     setSelectedSheetId('all');
-    setSelectedMonth('all');
+    setSelectedYear('all');
+    setSelectedMonths([]);
     setSelectedMediaType('all');
     setSelectedTier('all');
     setSearchQuery('');
@@ -584,8 +715,14 @@ export default function App() {
             onChangeRegion={setSelectedRegion}
             selectedSheetId={selectedSheetId}
             onChangeSheetId={setSelectedSheetId}
-            selectedMonth={selectedMonth}
-            onChangeMonth={setSelectedMonth}
+            selectedYear={selectedYear}
+            onChangeYear={(yr) => {
+              setSelectedYear(yr);
+              setSelectedMonths([]);
+            }}
+            availableYears={availableYears}
+            selectedMonths={selectedMonths}
+            onChangeMonths={setSelectedMonths}
             availableMonths={availableMonths}
             selectedMediaType={selectedMediaType}
             onChangeMediaType={setSelectedMediaType}
@@ -643,10 +780,10 @@ export default function App() {
 
         {activeTab === 'overview' && (
           <OverviewView
-            sheets={filteredSheets}
+            sheets={displayFilteredSheets}
             insights={searchedInsights}
-            selectedMonth={selectedMonth}
-            onChangeMonth={setSelectedMonth}
+            selectedMonth={singleSelectedMonth}
+            onChangeMonth={handleSelectSingleMonth}
             onJumpToSegment={handleJumpToSegment}
             onSelectSheetFilter={handleSelectSheetFilter}
             onOpenOutreach={setActiveOutreachPub}
@@ -654,6 +791,9 @@ export default function App() {
             onOpenAddSheet={() => setIsAddSheetOpen(true)}
             hasGoogleToken={hasGoogleToken}
             onGoogleLogin={handleGoogleLogin}
+            newJoinedCountLatest={latestJoinSummary.count}
+            newJoinedMonthLabel={latestJoinSummary.label}
+            newJoinedTotal={latestJoinSummary.total}
           />
         )}
 
@@ -665,14 +805,36 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'regions' && (
+          <TopRegionsView
+            sheets={displayFilteredSheets}
+            insights={searchedInsights}
+            fxRates={fxRates}
+            joinedPublishersData={joinedPublishersData}
+            customEmails={customEmails}
+            outreachMap={outreachMap}
+            selectedRegionFilter={selectedRegion}
+            onResetRegionFilter={() => setSelectedRegion('all')}
+            onInspectPublisher={handleInspectPublisher}
+            onOpenOutreach={setActiveOutreachPub}
+          />
+        )}
+
         {activeTab === 'queue' && (
           <ActionQueueView
             insights={searchedInsights}
+            allNetworkInsights={fullHistoryInsights}
+            joinedPublishersData={joinedPublishersData}
+            availableMonths={allAvailableMonths}
+            activeMonthKeys={activeMonthKeys}
+            selectedNetwork={selectedNetwork}
+            selectedRegion={selectedRegion}
             activeSegment={activeSegment}
             onChangeSegment={setActiveSegment}
             thresholds={thresholds}
             onChangeThresholds={setThresholds}
             outreachMap={outreachMap}
+            customEmails={customEmails}
             onOpenOutreach={setActiveOutreachPub}
             onInspectPublisher={handleInspectPublisher}
             onOpenAddSheet={() => setIsAddSheetOpen(true)}
@@ -681,9 +843,12 @@ export default function App() {
 
         {activeTab === 'trends' && (
           <MonthlyTrendsView
-            sheets={filteredSheets}
-            selectedMonth={selectedMonth}
-            onChangeMonth={setSelectedMonth}
+            sheets={displayFilteredSheets}
+            allYearSheets={filteredSheets}
+            selectedMonth={singleSelectedMonth}
+            onChangeMonth={handleSelectSingleMonth}
+            joinedPublishersData={joinedPublishersData}
+            customEmails={customEmails}
           />
         )}
 
@@ -713,6 +878,7 @@ export default function App() {
             publisher={inspectedPublisher}
             allPublishers={fullHistoryInsights}
             outreachRecord={outreachMap[inspectedPublisher.uid]}
+            customEmail={customEmails[inspectedPublisher.uid]}
             onBack={handleClosePublisherTab}
             onSelectPublisher={handleInspectPublisher}
             onOpenOutreach={setActiveOutreachPub}

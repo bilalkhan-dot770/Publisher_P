@@ -18,12 +18,13 @@ interface PublisherDetailViewProps {
   publisher: PublisherInsight;
   allPublishers: PublisherInsight[];
   outreachRecord?: OutreachRecord;
+  customEmail?: string;
   onBack: () => void;
   onSelectPublisher: (pub: PublisherInsight) => void;
   onOpenOutreach: (pub: PublisherInsight) => void;
 }
 
-type RangeFilter = 'all' | '3m' | '6m' | string;
+type RangeFilter = 'all' | '2m' | '3m' | '6m' | string;
 type ActivityFilter = 'all' | 'active_sales' | 'zero_sales' | 'has_clicks';
 type ChartMode = 'sales_clicks' | 'cr' | 'commission';
 
@@ -31,13 +32,21 @@ export const PublisherDetailView: React.FC<PublisherDetailViewProps> = ({
   publisher,
   allPublishers,
   outreachRecord,
+  customEmail,
   onBack,
   onSelectPublisher,
   onOpenOutreach,
 }) => {
   const [rangeFilter, setRangeFilter] = useState<RangeFilter>('all');
+  const [yearFilter, setYearFilter] = useState<string>('all');
   const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all');
   const [chartMode, setChartMode] = useState<ChartMode>('sales_clicks');
+
+  const availableYears = useMemo(() => {
+    return Array.from(
+      new Set(publisher.history.map((h) => h.monthKey.slice(0, 4)))
+    ).sort();
+  }, [publisher.history]);
 
   const cur = publisher.currency || '$';
 
@@ -80,7 +89,12 @@ export const PublisherDetailView: React.FC<PublisherDetailViewProps> = ({
   // Apply detail-level filters
   const filteredRows = useMemo(() => {
     let rows = enrichedHistory;
-    if (rangeFilter === '3m') {
+    if (yearFilter !== 'all') {
+      rows = rows.filter((r) => r.monthKey.startsWith(`${yearFilter}-`));
+    }
+    if (rangeFilter === '2m') {
+      rows = rows.slice(-2);
+    } else if (rangeFilter === '3m') {
       rows = rows.slice(-3);
     } else if (rangeFilter === '6m') {
       rows = rows.slice(-6);
@@ -97,7 +111,7 @@ export const PublisherDetailView: React.FC<PublisherDetailViewProps> = ({
     }
 
     return rows;
-  }, [enrichedHistory, rangeFilter, activityFilter]);
+  }, [enrichedHistory, yearFilter, rangeFilter, activityFilter]);
 
   const summary = useMemo(() => {
     const totalSales = filteredRows.reduce((a, r) => a + r.revenue, 0);
@@ -267,7 +281,9 @@ export const PublisherDetailView: React.FC<PublisherDetailViewProps> = ({
       'CR %',
       'AOV',
       'Commission',
+      'Email',
     ];
+    const resolvedEmail = customEmail || publisher.email || '';
     const csvRows = filteredRows.map((r) => [
       publisher.publisherName,
       publisher.publisherId || '',
@@ -283,6 +299,7 @@ export const PublisherDetailView: React.FC<PublisherDetailViewProps> = ({
       `${r.conversionRate.toFixed(2)}%`,
       r.aov.toFixed(2),
       r.commission.toFixed(2),
+      resolvedEmail,
     ]);
     const csv = [headers, ...csvRows]
       .map((row) =>
@@ -424,6 +441,22 @@ export const PublisherDetailView: React.FC<PublisherDetailViewProps> = ({
       {/* Publisher Filter Toolbar */}
       <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
+          {availableYears.length > 0 && (
+            <select
+              aria-label="Filter publisher by year"
+              value={yearFilter}
+              onChange={(e) => setYearFilter(e.target.value)}
+              className="h-9 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="all">All Years ({availableYears.length})</option>
+              {availableYears.map((y) => (
+                <option key={y} value={y}>
+                  Year {y}
+                </option>
+              ))}
+            </select>
+          )}
+
           <select
             aria-label="Filter publisher months range"
             value={rangeFilter}
@@ -433,6 +466,7 @@ export const PublisherDetailView: React.FC<PublisherDetailViewProps> = ({
             <option value="all">
               All Tracked Months ({enrichedHistory.length})
             </option>
+            <option value="2m">Last 2 Months</option>
             <option value="3m">Last 3 Months</option>
             <option value="6m">Last 6 Months</option>
             {enrichedHistory.map((m) => (
@@ -454,10 +488,13 @@ export const PublisherDetailView: React.FC<PublisherDetailViewProps> = ({
             <option value="has_clicks">Months with Clicks (&gt; 0)</option>
           </select>
 
-          {(rangeFilter !== 'all' || activityFilter !== 'all') && (
+          {(yearFilter !== 'all' ||
+            rangeFilter !== 'all' ||
+            activityFilter !== 'all') && (
             <button
               type="button"
               onClick={() => {
+                setYearFilter('all');
                 setRangeFilter('all');
                 setActivityFilter('all');
               }}

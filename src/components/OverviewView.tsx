@@ -8,6 +8,7 @@ import {
   MousePointerClick,
   TrendingDown,
   TrendingUp,
+  UserPlus,
 } from 'lucide-react';
 import {
   LinkedSheet,
@@ -29,6 +30,9 @@ interface OverviewViewProps {
   onOpenAddSheet: () => void;
   hasGoogleToken: boolean;
   onGoogleLogin: () => void;
+  newJoinedCountLatest?: number;
+  newJoinedMonthLabel?: string;
+  newJoinedTotal?: number;
 }
 
 export const OverviewView: React.FC<OverviewViewProps> = ({
@@ -43,6 +47,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onOpenAddSheet,
   hasGoogleToken,
   onGoogleLogin,
+  newJoinedCountLatest,
+  newJoinedMonthLabel,
+  newJoinedTotal,
 }) => {
   const [hoveredMonthKey, setHoveredMonthKey] = useState<string | null>(null);
 
@@ -443,7 +450,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       </div>
 
       {/* Actionable Priority Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <button
           type="button"
           onClick={() => onJumpToSegment('dropped')}
@@ -533,6 +540,36 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <p className="mt-2 text-xs text-slate-600">
             Partners sending strong click volume without converting. Check
             broken links, expired coupons, or offer fit.
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onJumpToSegment('new')}
+          className="text-left bg-white border border-slate-200 hover:border-blue-300 rounded-xl p-5 transition-colors group cursor-pointer"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-blue-700 flex items-center gap-1.5">
+              <UserPlus className="w-4 h-4" />
+              New Publishers Joined
+            </span>
+            <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-blue-700 transition-colors" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2.5">
+            <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+              {formatInt(newJoinedCountLatest ?? 0)}
+            </span>
+            <span className="text-xs text-slate-500">
+              in{' '}
+              {newJoinedMonthLabel || totals.latest?.monthLabel || 'Latest Mo'}
+              {typeof newJoinedTotal === 'number'
+                ? ` · ${formatInt(newJoinedTotal)} total`
+                : ''}
+            </span>
+          </div>
+          <p className="mt-2 text-xs text-slate-600">
+            Newly onboarded partners by Date of Joining (including $0-sales
+            signups). View all names &amp; IDs by month.
           </p>
         </button>
       </div>

@@ -1,5 +1,12 @@
-import React from 'react';
-import { Plus, RefreshCw, RotateCcw, Search } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Calendar,
+  ChevronDown,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+} from 'lucide-react';
 import { LinkedSheet } from '../types/affiliate';
 
 export type RevenueTierFilter =
@@ -17,8 +24,11 @@ interface FilterToolbarProps {
   onChangeRegion: (val: string) => void;
   selectedSheetId: string;
   onChangeSheetId: (val: string) => void;
-  selectedMonth: string;
-  onChangeMonth: (val: string) => void;
+  selectedYear: string;
+  onChangeYear: (val: string) => void;
+  availableYears: string[];
+  selectedMonths: string[];
+  onChangeMonths: (val: string[]) => void;
   availableMonths: Array<{ monthKey: string; monthLabel: string }>;
   selectedMediaType: string;
   onChangeMediaType: (val: string) => void;
@@ -42,8 +52,11 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
   onChangeRegion,
   selectedSheetId,
   onChangeSheetId,
-  selectedMonth,
-  onChangeMonth,
+  selectedYear,
+  onChangeYear,
+  availableYears,
+  selectedMonths,
+  onChangeMonths,
   availableMonths,
   selectedMediaType,
   onChangeMediaType,
@@ -58,6 +71,23 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
   onOpenAddSheet,
   hasGoogleToken,
 }) => {
+  const [monthPopoverOpen, setMonthPopoverOpen] = useState(false);
+  const popoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!monthPopoverOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        popoverRef.current &&
+        !popoverRef.current.contains(e.target as Node)
+      ) {
+        setMonthPopoverOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [monthPopoverOpen]);
+
   const networks = Array.from(
     new Set(sheets.map((s) => s.network).filter(Boolean))
   ).sort();
@@ -73,10 +103,40 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
     selectedNetwork !== 'all' ||
     selectedRegion !== 'all' ||
     selectedSheetId !== 'all' ||
-    selectedMonth !== 'all' ||
+    selectedYear !== 'all' ||
+    selectedMonths.length > 0 ||
     selectedMediaType !== 'all' ||
     selectedTier !== 'all' ||
     searchQuery.trim() !== '';
+
+  const monthButtonLabel = (() => {
+    if (selectedMonths.length === 0) {
+      return `All Months (${availableMonths.length})`;
+    }
+    if (selectedMonths.length === 1) {
+      const m = availableMonths.find((x) => x.monthKey === selectedMonths[0]);
+      return m ? m.monthLabel : selectedMonths[0];
+    }
+    if (selectedMonths.length === 2) {
+      const labels = [...selectedMonths]
+        .sort()
+        .map((k) => {
+          const lbl =
+            availableMonths.find((x) => x.monthKey === k)?.monthLabel || k;
+          return lbl.replace(/^(\w{3})\w+\s+(\d{4})$/, '$1 $2');
+        });
+      return labels.join(' + ');
+    }
+    return `${selectedMonths.length} Months Selected`;
+  })();
+
+  const toggleMonth = (mk: string) => {
+    onChangeMonths(
+      selectedMonths.includes(mk)
+        ? selectedMonths.filter((x) => x !== mk)
+        : [...selectedMonths, mk].sort()
+    );
+  };
 
   return (
     <div className="bg-white border-b border-slate-200">
@@ -116,7 +176,7 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
               aria-label="Filter by Tracker Sheet"
               value={selectedSheetId}
               onChange={(e) => onChangeSheetId(e.target.value)}
-              className="h-9 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 max-w-[240px] truncate focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
+              className="h-9 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 max-w-[210px] truncate focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
             >
               <option value="all">All Trackers ({sheets.length})</option>
               {sheets.map((s) => (
@@ -126,20 +186,124 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
               ))}
             </select>
 
-            {availableMonths.length > 0 && (
+            {availableYears.length > 0 && (
               <select
-                aria-label="Filter by Month"
-                value={selectedMonth}
-                onChange={(e) => onChangeMonth(e.target.value)}
+                aria-label="Filter by Year"
+                value={selectedYear}
+                onChange={(e) => onChangeYear(e.target.value)}
                 className="h-9 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
               >
-                <option value="all">All Months</option>
-                {availableMonths.map((m) => (
-                  <option key={m.monthKey} value={m.monthKey}>
-                    {m.monthLabel}
+                <option value="all">
+                  All Years ({availableYears.length})
+                </option>
+                {availableYears.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
                   </option>
                 ))}
               </select>
+            )}
+
+            {availableMonths.length > 0 && (
+              <div className="relative" ref={popoverRef}>
+                <button
+                  type="button"
+                  onClick={() => setMonthPopoverOpen((o) => !o)}
+                  className={`inline-flex items-center gap-1.5 h-9 px-2.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap cursor-pointer ${
+                    selectedMonths.length > 0
+                      ? 'bg-blue-50 border-blue-300 text-blue-800'
+                      : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100'
+                  }`}
+                >
+                  <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                  <span>{monthButtonLabel}</span>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                </button>
+
+                {monthPopoverOpen && (
+                  <div className="absolute left-0 mt-1.5 w-72 bg-white border border-slate-200 rounded-xl shadow-lg z-40 p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-slate-100 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeMonths([]);
+                          setMonthPopoverOpen(false);
+                        }}
+                        className={`px-2 py-1 rounded font-medium cursor-pointer ${
+                          selectedMonths.length === 0
+                            ? 'bg-blue-700 text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        All Months
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeMonths(
+                            availableMonths.slice(-2).map((m) => m.monthKey)
+                          );
+                          setMonthPopoverOpen(false);
+                        }}
+                        className="px-2 py-1 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 font-medium cursor-pointer"
+                      >
+                        Last 2 Months
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onChangeMonths(
+                            availableMonths.slice(-3).map((m) => m.monthKey)
+                          );
+                          setMonthPopoverOpen(false);
+                        }}
+                        className="px-2 py-1 rounded bg-slate-100 text-slate-700 hover:bg-slate-200 font-medium cursor-pointer"
+                      >
+                        Last 3 Months
+                      </button>
+                    </div>
+
+                    <div className="max-h-56 overflow-y-auto space-y-1">
+                      {availableMonths.map((m) => {
+                        const checked = selectedMonths.includes(m.monthKey);
+                        return (
+                          <label
+                            key={m.monthKey}
+                            className={`flex items-center justify-between px-2 py-1.5 rounded-lg text-xs cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-blue-50/70 text-blue-900 font-medium'
+                                : 'hover:bg-slate-50 text-slate-700'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleMonth(m.monthKey)}
+                                className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                              />
+                              {m.monthLabel}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
+                      <span className="text-slate-500">
+                        Pick any 1, 2, or more months
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setMonthPopoverOpen(false)}
+                        className="px-2.5 py-1 bg-slate-900 text-white rounded font-medium cursor-pointer"
+                      >
+                        Done
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             {availableMediaTypes.length > 0 && (
@@ -182,7 +346,7 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
                 value={searchQuery}
                 onChange={(e) => onChangeSearch(e.target.value)}
                 placeholder="Search publisher name, ID, email..."
-                className="h-9 pl-8 pr-3 w-52 sm:w-60 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-600"
+                className="h-9 pl-8 pr-3 w-48 sm:w-56 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-600"
               />
             </div>
 

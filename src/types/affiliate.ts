@@ -59,7 +59,19 @@ export interface TabInspection {
   };
 }
 
-export const CURRENT_PARSER_VERSION = 5;
+export interface DirectoryPublisher {
+  publisherKey: string;
+  publisherName: string;
+  publisherId?: string;
+  joinDate?: string;
+  joiningMonthKey?: string;
+  joiningMonthLabel?: string;
+  email?: string;
+  country?: string;
+  mediaType?: string;
+}
+
+export const CURRENT_PARSER_VERSION = 6;
 
 export interface LinkedSheet {
   id: string;
@@ -78,6 +90,7 @@ export interface LinkedSheet {
   needsResync?: boolean;
   summaryRows: MonthlySummaryRow[];
   publisherRows: PublisherMonthlyRow[];
+  directoryPublishers?: DirectoryPublisher[];
   tabs: TabInspection[];
 }
 

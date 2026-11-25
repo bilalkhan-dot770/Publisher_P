@@ -44,9 +44,23 @@ export function formatInt(val: number): string {
 export function analyzePublishers(
   sheets: LinkedSheet[],
   thresholds: ThresholdConfig,
-  focalMonthKey?: string
+  focalMonthKey?: string,
+  displayMonthKeys?: string[]
 ): PublisherInsight[] {
   const insights: PublisherInsight[] = [];
+  const displaySet =
+    displayMonthKeys && displayMonthKeys.length > 0
+      ? new Set(displayMonthKeys)
+      : null;
+  const sortedDisplayKeys = displaySet
+    ? Array.from(displaySet).sort()
+    : null;
+  const effectiveFocalKey =
+    focalMonthKey && focalMonthKey !== 'all'
+      ? focalMonthKey
+      : sortedDisplayKeys
+        ? sortedDisplayKeys[sortedDisplayKeys.length - 1]
+        : 'all';
 
   for (const sheet of sheets) {
     if (sheet.publisherRows.length === 0) continue;
@@ -60,10 +74,16 @@ export function analyzePublishers(
       monthMap.set(p.monthKey, p.monthLabel);
     }
     let orderedMonthKeys = Array.from(monthMap.keys()).sort();
-    if (focalMonthKey && focalMonthKey !== 'all') {
-      const idx = orderedMonthKeys.indexOf(focalMonthKey);
-      if (idx === -1) continue;
-      orderedMonthKeys = orderedMonthKeys.slice(0, idx + 1);
+    if (effectiveFocalKey && effectiveFocalKey !== 'all') {
+      const idx = orderedMonthKeys.indexOf(effectiveFocalKey);
+      if (idx === -1) {
+        if (!displaySet) continue;
+        orderedMonthKeys = orderedMonthKeys.filter(
+          (k) => k <= effectiveFocalKey
+        );
+      } else {
+        orderedMonthKeys = orderedMonthKeys.slice(0, idx + 1);
+      }
     }
     if (orderedMonthKeys.length === 0) continue;
 
@@ -380,6 +400,48 @@ export function analyzePublishers(
         }
       }
 
+      const finalHistory = displaySet
+        ? history.filter((h) => displaySet.has(h.monthKey))
+        : history;
+      if (finalHistory.length === 0) continue;
+
+      const finalLatest = finalHistory[finalHistory.length - 1];
+      const finalPrev =
+        finalHistory.length > 1
+          ? finalHistory[finalHistory.length - 2]
+          : prevPoint;
+      const finalTotalRevenue = displaySet
+        ? finalHistory.reduce((acc, h) => acc + h.revenue, 0)
+        : totalRevenue;
+      const finalTotalCommission = displaySet
+        ? finalHistory.reduce((acc, h) => acc + h.commission, 0)
+        : totalCommission;
+      const finalTotalClicks = displaySet
+        ? finalHistory.reduce((acc, h) => acc + h.clicks, 0)
+        : totalClicks;
+      const finalTotalTransactions = displaySet
+        ? finalHistory.reduce((acc, h) => acc + h.transactions, 0)
+        : totalTransactions;
+      const finalPrevRevenue = finalPrev ? finalPrev.revenue : 0;
+      const finalMom =
+        displaySet && finalHistory.length > 1
+          ? finalPrevRevenue > 0
+            ? Number(
+                (
+                  ((finalLatest.revenue - finalPrevRevenue) /
+                    finalPrevRevenue) *
+                  100
+                ).toFixed(1)
+              )
+            : null
+          : momChangePct;
+      const finalOverallCr =
+        finalTotalClicks > 0
+          ? Number(
+              ((finalTotalTransactions / finalTotalClicks) * 100).toFixed(2)
+            )
+          : 0;
+
       insights.push({
         uid: `${sheet.id}::${pubKey}`,
         sheetId: sheet.id,
@@ -400,22 +462,25 @@ export function analyzePublishers(
         secondaryFlags,
         reasonSummary,
         recommendedAction,
-        history,
-        latestMonthKey,
-        latestMonthLabel,
-        latestRevenue,
-        prevRevenue,
+        history: finalHistory,
+        latestMonthKey: finalLatest.monthKey,
+        latestMonthLabel: finalLatest.monthLabel,
+        latestRevenue: finalLatest.revenue,
+        prevRevenue: finalPrevRevenue,
         peakRevenue,
         peakMonthLabel,
         avgPriorRevenue,
-        totalRevenue,
-        totalCommission,
-        latestClicks,
-        totalClicks,
-        latestTransactions,
-        totalTransactions,
-        conversionRate: latestClicks > 0 ? latestCr : overallCr,
-        momChangePct,
+        totalRevenue: finalTotalRevenue,
+        totalCommission: finalTotalCommission,
+        latestClicks: finalLatest.clicks,
+        totalClicks: finalTotalClicks,
+        latestTransactions: finalLatest.transactions,
+        totalTransactions: finalTotalTransactions,
+        conversionRate:
+          finalLatest.clicks > 0
+            ? finalLatest.conversionRate
+            : finalOverallCr,
+        momChangePct: finalMom,
         dropFromPeakPct,
         consecutiveZeroMonths,
         consecutiveGrowthMonths,

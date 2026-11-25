@@ -3,9 +3,12 @@ import {
   ArrowUpDown,
   CheckCircle2,
   Download,
+  FileSpreadsheet,
   Mail,
   SlidersHorizontal,
 } from 'lucide-react';
+import { ExcelExportModal } from './ExcelExportModal';
+import { ExcelSegmentOption } from '../utils/excelExport';
 import {
   OutreachRecord,
   PublisherInsight,
@@ -17,14 +20,28 @@ import {
   formatCurrency,
   formatInt,
 } from '../utils/analyzer';
+import {
+  MonthlyNewPublishersGroup,
+  NewJoinedPublisher,
+} from '../utils/newPublishers';
 
 interface ActionQueueViewProps {
   insights: PublisherInsight[];
+  allNetworkInsights?: PublisherInsight[];
+  joinedPublishersData?: {
+    allJoined: NewJoinedPublisher[];
+    byMonth: MonthlyNewPublishersGroup[];
+  };
+  availableMonths?: Array<{ monthKey: string; monthLabel: string }>;
+  activeMonthKeys?: string[];
+  selectedNetwork?: string;
+  selectedRegion?: string;
   activeSegment: PublisherSegment | 'all';
   onChangeSegment: (seg: PublisherSegment | 'all') => void;
   thresholds: ThresholdConfig;
   onChangeThresholds: (t: ThresholdConfig) => void;
   outreachMap: Record<string, OutreachRecord>;
+  customEmails?: Record<string, string>;
   onOpenOutreach: (pub: PublisherInsight) => void;
   onInspectPublisher: (pub: PublisherInsight) => void;
   onOpenAddSheet: () => void;
@@ -41,16 +58,25 @@ type SortField =
 
 export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
   insights,
+  allNetworkInsights,
+  joinedPublishersData,
+  availableMonths = [],
+  activeMonthKeys = [],
+  selectedNetwork,
+  selectedRegion,
   activeSegment,
   onChangeSegment,
   thresholds,
   onChangeThresholds,
   outreachMap,
+  customEmails = {},
   onOpenOutreach,
   onInspectPublisher,
   onOpenAddSheet,
 }) => {
   const [showThresholds, setShowThresholds] = useState(false);
+  const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
+  const [selectedJoinMonth, setSelectedJoinMonth] = useState<string>('all');
   const [sortField, setSortField] = useState<SortField>('latestRevenue');
   const [sortDesc, setSortDesc] = useState(true);
   const [userSortedManually, setUserSortedManually] = useState(false);
@@ -66,9 +92,11 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
         p.secondaryFlags.includes('high_clicks')
     ).length;
     const top = insights.filter((p) => p.segment === 'top').length;
-    const newPubs = insights.filter(
-      (p) => p.segment === 'new' || p.secondaryFlags.includes('new')
-    ).length;
+    const newPubs = joinedPublishersData
+      ? joinedPublishersData.allJoined.length
+      : insights.filter(
+          (p) => p.segment === 'new' || p.secondaryFlags.includes('new')
+        ).length;
 
     return {
       all: insights.length,
@@ -78,7 +106,38 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       top,
       new: newPubs,
     };
-  }, [insights]);
+  }, [insights, joinedPublishersData]);
+
+  const effectiveJoinMonth = useMemo(() => {
+    if (
+      selectedJoinMonth !== 'all' &&
+      joinedPublishersData?.byMonth.some((g) => g.monthKey === selectedJoinMonth)
+    ) {
+      return selectedJoinMonth;
+    }
+    return 'all';
+  }, [selectedJoinMonth, joinedPublishersData]);
+
+  const filteredJoined = useMemo(() => {
+    if (!joinedPublishersData) return [];
+    let list = joinedPublishersData.allJoined;
+    if (effectiveJoinMonth !== 'all') {
+      list = list.filter((p) => p.joiningMonthKey === effectiveJoinMonth);
+    }
+    if (onlyWithEmail) {
+      list = list.filter((p) => Boolean(p.email));
+    }
+    if (hideContacted) {
+      list = list.filter((p) => !outreachMap[p.uid]);
+    }
+    return list;
+  }, [
+    joinedPublishersData,
+    effectiveJoinMonth,
+    onlyWithEmail,
+    hideContacted,
+    outreachMap,
+  ]);
 
   const filtered = useMemo(() => {
     let list = insights;
@@ -163,11 +222,54 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
   };
 
   const handleExportCsv = () => {
+    if (activeSegment === 'new' && joinedPublishersData) {
+      const headers = [
+        'Publisher Name',
+        'Publisher ID',
+        'Date of Joining',
+        'Joining Month',
+        'Network',
+        'Region',
+        'Joining Month Sales',
+        'Joining Month Clicks',
+        'Total Sales',
+        'Total Clicks',
+        'Email',
+      ];
+      const rows = filteredJoined.map((p) => [
+        p.publisherName,
+        p.publisherId || '',
+        p.joinDate || p.joiningMonthLabel,
+        p.joiningMonthLabel,
+        p.network,
+        p.region,
+        p.joiningMonthRevenue.toFixed(2),
+        String(Math.round(p.joiningMonthClicks)),
+        p.totalRevenue.toFixed(2),
+        String(Math.round(p.totalClicks)),
+        customEmails[p.uid] || p.email || '',
+      ]);
+      const csvContent = [headers, ...rows]
+        .map((r) =>
+          r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')
+        )
+        .join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `new-joined-publishers-${effectiveJoinMonth}-${new Date()
+        .toISOString()
+        .slice(0, 10)}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
     const headers = [
       'Publisher Name',
       'Publisher ID',
       'Joining Month',
-      'Email',
       'Network',
       'Region',
       'Media Type',
@@ -183,12 +285,12 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       'CR %',
       'Reason Flagged',
       'Contacted',
+      'Email',
     ];
     const rows = filtered.map((p) => [
       p.publisherName,
       p.publisherId || '',
       p.joiningMonth || p.joinDate || '',
-      p.email || '',
       p.network,
       p.region,
       p.mediaType || '',
@@ -204,6 +306,7 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       `${p.conversionRate}%`,
       p.reasonSummary,
       outreachMap[p.uid] ? `Yes (${outreachMap[p.uid].contactedAt})` : 'No',
+      customEmails[p.uid] || p.email || '',
     ]);
 
     const csvContent = [headers, ...rows]
@@ -348,11 +451,25 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
           <button
             type="button"
             onClick={handleExportCsv}
-            disabled={filtered.length === 0}
+            disabled={
+              activeSegment === 'new' && joinedPublishersData
+                ? filteredJoined.length === 0
+                : filtered.length === 0
+            }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsExcelModalOpen(true)}
+            disabled={(allNetworkInsights || insights).length === 0}
+            title="Choose custom Network/Region tabs, custom months (e.g. 2 months), and publisher segment to download as Excel (.xlsx)"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            Manager Excel (.xlsx)
           </button>
         </div>
       </div>
@@ -467,267 +584,474 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
         </div>
       )}
 
-      {/* High-Density Publishers Table */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                <th className="py-2.5 px-4">Publisher Name</th>
-                <th className="py-2.5 px-3">Publisher ID</th>
-                <th className="py-2.5 px-3">Network &amp; Region</th>
-                <th className="py-2.5 px-3">Trend</th>
-                <th className="py-2.5 px-3">
+      {/* High-Density Publishers Table or New Publishers Joined Roster */}
+      {activeSegment === 'new' && joinedPublishersData ? (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  New Publishers Joined by Month (Date of Joining)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Includes every publisher whose Date of Joining falls in each
+                  month — even partners with $0 sales yet
+                </p>
+              </div>
+              <span className="text-xs font-mono tabular-nums text-slate-700 font-medium">
+                {formatInt(filteredJoined.length)} publisher(s) shown
+              </span>
+            </div>
+
+            {joinedPublishersData.byMonth.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSelectedJoinMonth('all')}
+                  className={`px-2.5 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
+                    effectiveJoinMonth === 'all'
+                      ? 'bg-blue-700 text-white border-blue-700 font-medium'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  All Months ({formatInt(joinedPublishersData.allJoined.length)})
+                </button>
+                {joinedPublishersData.byMonth.map((grp) => (
                   <button
+                    key={grp.monthKey}
                     type="button"
-                    onClick={() => toggleSort('joiningMonthKey')}
-                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+                    onClick={() => setSelectedJoinMonth(grp.monthKey)}
+                    className={`px-2.5 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer font-mono tabular-nums ${
+                      effectiveJoinMonth === grp.monthKey
+                        ? 'bg-blue-700 text-white border-blue-700 font-medium'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
                   >
-                    Joining Month
-                    <ArrowUpDown className="w-3 h-3" />
+                    {grp.monthLabel} ({formatInt(grp.count)})
                   </button>
-                </th>
-                <th className="py-2.5 px-3 text-right">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('prevRevenue')}
-                    className="inline-flex flex-col items-end hover:text-slate-900 cursor-pointer"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      Prev Month
-                      <ArrowUpDown className="w-3 h-3" />
-                    </span>
-                    {headerMonths.prev && (
-                      <span className="text-[10px] font-normal text-slate-400">
-                        {headerMonths.prev}
-                      </span>
-                    )}
-                  </button>
-                </th>
-                <th className="py-2.5 px-3 text-right">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('latestRevenue')}
-                    className="inline-flex flex-col items-end hover:text-slate-900 cursor-pointer"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      Latest Sales
-                      <ArrowUpDown className="w-3 h-3" />
-                    </span>
-                    {headerMonths.latest && (
-                      <span className="text-[10px] font-normal text-slate-400">
-                        {headerMonths.latest}
-                      </span>
-                    )}
-                  </button>
-                </th>
-                <th className="py-2.5 px-3 text-right">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('totalRevenue')}
-                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
-                  >
-                    Total Sales
-                    <ArrowUpDown className="w-3 h-3" />
-                  </button>
-                </th>
-                <th className="py-2.5 px-3 text-right">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('momChangePct')}
-                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
-                  >
-                    MoM %
-                    <ArrowUpDown className="w-3 h-3" />
-                  </button>
-                </th>
-                <th className="py-2.5 px-3 text-right">
-                  <button
-                    type="button"
-                    onClick={() => toggleSort('latestClicks')}
-                    className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
-                  >
-                    Clicks / Orders
-                    <ArrowUpDown className="w-3 h-3" />
-                  </button>
-                </th>
-                <th className="py-2.5 px-3">Insight &amp; Flag</th>
-                <th className="py-2.5 px-4 text-right">Action</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-xs">
-              {filtered.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={12}
-                    className="py-10 text-center text-sm text-slate-500"
-                  >
-                    No publishers match this filter right now. Try switching
-                    tabs or adjusting detection rules.
-                  </td>
-                </tr>
-              ) : (
-                filtered.slice(0, 200).map((pub) => {
-                  const maxH = Math.max(
-                    1,
-                    ...pub.history.map((h) => h.revenue)
-                  );
-                  const recentHistory = pub.history.slice(-6);
-                  const contacted = outreachMap[pub.uid];
+                ))}
+              </div>
+            )}
+          </div>
 
-                  return (
-                    <tr
-                      key={pub.uid}
-                      className="hover:bg-slate-50 transition-colors"
-                    >
-                      <td className="py-2.5 px-4 max-w-[220px]">
-                        <button
-                          type="button"
-                          onClick={() => onInspectPublisher(pub)}
-                          title="Open full monthly report for this publisher"
-                          className="font-medium text-slate-900 hover:text-blue-700 hover:underline truncate text-[13px] block max-w-full text-left cursor-pointer"
-                        >
-                          {pub.publisherName}
-                        </button>
-                        {(pub.mediaType || pub.country || pub.email) && (
-                          <div className="text-[11px] text-slate-500 truncate">
-                            {[pub.mediaType, pub.country, pub.email]
-                              .filter(Boolean)
-                              .join(' · ')}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                        {pub.publisherId || '—'}
-                      </td>
-
-                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-700 font-medium">
-                        {pub.network} {pub.region}
-                      </td>
-
-                      <td className="py-2.5 px-3">
-                        <div
-                          className="flex items-end gap-0.5 h-6 w-20"
-                          title={recentHistory
-                            .map(
-                              (h) =>
-                                `${h.monthLabel}: ${formatCurrency(
-                                  h.revenue,
-                                  pub.currency
-                                )}`
-                            )
-                            .join(' | ')}
-                        >
-                          {recentHistory.map((h) => {
-                            const pct =
-                              maxH > 0 ? Math.round((h.revenue / maxH) * 100) : 0;
-                            return (
-                              <div
-                                key={h.monthKey}
-                                className={`flex-1 rounded-t-xs ${
-                                  h.revenue === 0
-                                    ? 'bg-slate-200'
-                                    : pub.segment === 'dropped'
-                                      ? 'bg-red-500'
-                                      : pub.segment === 'rising'
-                                        ? 'bg-emerald-500'
-                                        : 'bg-blue-600'
-                                }`}
-                                style={{ height: `${Math.max(10, pct)}%` }}
-                              />
-                            );
-                          })}
-                        </div>
-                      </td>
-
-                      <td className="py-2.5 px-3 whitespace-nowrap text-slate-700 font-mono text-[11px]">
-                        {pub.joiningMonth || pub.joinDate || '—'}
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                        {formatCurrency(pub.prevRevenue, pub.currency)}
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
-                        {formatCurrency(pub.latestRevenue, pub.currency)}
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                        {formatCurrency(pub.totalRevenue, pub.currency)}
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                        {pub.momChangePct === null ? (
-                          <span className="text-slate-400">—</span>
-                        ) : (
-                          <span
-                            className={
-                              pub.momChangePct >= 0
-                                ? 'text-emerald-700 font-medium'
-                                : 'text-red-600 font-medium'
-                            }
-                          >
-                            {pub.momChangePct >= 0 ? '+' : ''}
-                            {pub.momChangePct.toFixed(1)}%
-                          </span>
-                        )}
-                      </td>
-
-                      <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                        <div className="text-slate-800">
-                          {formatInt(pub.latestClicks)} clk
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {formatInt(pub.latestTransactions)} ord ·{' '}
-                          {pub.conversionRate.toFixed(1)}%
-                        </div>
-                      </td>
-
-                      <td className="py-2.5 px-3 max-w-[250px]">
-                        <div>{segmentLabel(pub.segment)}</div>
-                        <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                          {pub.reasonSummary}
-                        </div>
-                      </td>
-
-                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
-                          {contacted && (
-                            <span
-                              title={`Contacted on ${new Date(
-                                contacted.contactedAt
-                              ).toLocaleDateString()}`}
-                              className="text-emerald-700 inline-flex items-center gap-1 text-[11px]"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              Sent
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => onOpenOutreach(pub)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors cursor-pointer"
-                          >
-                            <Mail className="w-3.5 h-3.5" />
-                            Analyze / Email
-                          </button>
-                        </div>
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2.5 px-4">Publisher Name</th>
+                    <th className="py-2.5 px-3">Publisher ID</th>
+                    <th className="py-2.5 px-3">Network &amp; Region</th>
+                    <th className="py-2.5 px-3">Date of Joining</th>
+                    <th className="py-2.5 px-3">Joining Month</th>
+                    <th className="py-2.5 px-3 text-right">Joining Mo Sales</th>
+                    <th className="py-2.5 px-3 text-right">Total Sales</th>
+                    <th className="py-2.5 px-3 text-right">Clicks</th>
+                    <th className="py-2.5 px-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {filteredJoined.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={9}
+                        className="py-10 text-center text-sm text-slate-500"
+                      >
+                        No newly joined publishers found for the active filters.
+                        If you just added sheets, click &ldquo;Re-Sync Sheets
+                        Now&rdquo; at the top to import every sheet&apos;s Date
+                        of Joining directory.
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-        {filtered.length > 200 && (
-          <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 text-xs text-slate-500">
-            Showing top 200 of {filtered.length} publishers. Narrow with search,
-            network, or region filters, or Export CSV for the full list.
+                  ) : (
+                    filteredJoined.slice(0, 300).map((pub) => {
+                      const contacted = outreachMap[pub.uid];
+                      return (
+                        <tr
+                          key={pub.uid}
+                          className="hover:bg-slate-50 transition-colors"
+                        >
+                          <td className="py-2.5 px-4 max-w-[230px]">
+                            {pub.insight ? (
+                              <button
+                                type="button"
+                                onClick={() => onInspectPublisher(pub.insight!)}
+                                title="Open full monthly report for this publisher"
+                                className="font-medium text-slate-900 hover:text-blue-700 hover:underline truncate text-[13px] block max-w-full text-left cursor-pointer"
+                              >
+                                {pub.publisherName}
+                              </button>
+                            ) : (
+                              <span className="font-medium text-slate-900 truncate text-[13px] block max-w-full">
+                                {pub.publisherName}
+                              </span>
+                            )}
+                            {(pub.mediaType || pub.country || pub.email) && (
+                              <div className="text-[11px] text-slate-500 truncate">
+                                {[pub.mediaType, pub.country, pub.email]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-2.5 px-3 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                            {pub.publisherId || '—'}
+                          </td>
+
+                          <td className="py-2.5 px-3 whitespace-nowrap text-slate-700 font-medium">
+                            {pub.network} {pub.region}
+                          </td>
+
+                          <td className="py-2.5 px-3 font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                            {pub.joinDate || pub.joiningMonthLabel}
+                          </td>
+
+                          <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
+                            {pub.joiningMonthLabel}
+                          </td>
+
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-medium text-slate-900 whitespace-nowrap">
+                            {formatCurrency(
+                              pub.joiningMonthRevenue,
+                              pub.currency
+                            )}
+                          </td>
+
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                            {formatCurrency(pub.totalRevenue, pub.currency)}
+                          </td>
+
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                            {formatInt(pub.totalClicks)}
+                          </td>
+
+                          <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                            {pub.insight ? (
+                              <div className="inline-flex items-center gap-2">
+                                {contacted && (
+                                  <span
+                                    title={`Contacted on ${new Date(
+                                      contacted.contactedAt
+                                    ).toLocaleDateString()}`}
+                                    className="text-emerald-700 inline-flex items-center gap-1 text-[11px]"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    Sent
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenOutreach(pub.insight!)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors cursor-pointer"
+                                >
+                                  <Mail className="w-3.5 h-3.5" />
+                                  Email
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">
+                                Joined Only
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {filteredJoined.length > 300 && (
+              <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 text-xs text-slate-500">
+                Showing top 300 of {filteredJoined.length} newly joined
+                publishers. Pick a specific month above or click Export CSV for
+                the complete list.
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </div>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                  <th className="py-2.5 px-4">Publisher Name</th>
+                  <th className="py-2.5 px-3">Publisher ID</th>
+                  <th className="py-2.5 px-3">Network &amp; Region</th>
+                  <th className="py-2.5 px-3">Trend</th>
+                  <th className="py-2.5 px-3">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('joiningMonthKey')}
+                      className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+                    >
+                      Joining Month
+                      <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="py-2.5 px-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('prevRevenue')}
+                      className="inline-flex flex-col items-end hover:text-slate-900 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        Prev Month
+                        <ArrowUpDown className="w-3 h-3" />
+                      </span>
+                      {headerMonths.prev && (
+                        <span className="text-[10px] font-normal text-slate-400">
+                          {headerMonths.prev}
+                        </span>
+                      )}
+                    </button>
+                  </th>
+                  <th className="py-2.5 px-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('latestRevenue')}
+                      className="inline-flex flex-col items-end hover:text-slate-900 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        Latest Sales
+                        <ArrowUpDown className="w-3 h-3" />
+                      </span>
+                      {headerMonths.latest && (
+                        <span className="text-[10px] font-normal text-slate-400">
+                          {headerMonths.latest}
+                        </span>
+                      )}
+                    </button>
+                  </th>
+                  <th className="py-2.5 px-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('totalRevenue')}
+                      className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                    >
+                      Total Sales
+                      <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="py-2.5 px-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('momChangePct')}
+                      className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                    >
+                      MoM %
+                      <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="py-2.5 px-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('latestClicks')}
+                      className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                    >
+                      Clicks / Orders
+                      <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="py-2.5 px-3">Insight &amp; Flag</th>
+                  <th className="py-2.5 px-4 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-xs">
+                {filtered.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={12}
+                      className="py-10 text-center text-sm text-slate-500"
+                    >
+                      No publishers match this filter right now. Try switching
+                      tabs or adjusting detection rules.
+                    </td>
+                  </tr>
+                ) : (
+                  filtered.slice(0, 200).map((pub) => {
+                    const maxH = Math.max(
+                      1,
+                      ...pub.history.map((h) => h.revenue)
+                    );
+                    const recentHistory = pub.history.slice(-6);
+                    const contacted = outreachMap[pub.uid];
+
+                    return (
+                      <tr
+                        key={pub.uid}
+                        className="hover:bg-slate-50 transition-colors"
+                      >
+                        <td className="py-2.5 px-4 max-w-[220px]">
+                          <button
+                            type="button"
+                            onClick={() => onInspectPublisher(pub)}
+                            title="Open full monthly report for this publisher"
+                            className="font-medium text-slate-900 hover:text-blue-700 hover:underline truncate text-[13px] block max-w-full text-left cursor-pointer"
+                          >
+                            {pub.publisherName}
+                          </button>
+                          {(pub.mediaType || pub.country || pub.email) && (
+                            <div className="text-[11px] text-slate-500 truncate">
+                              {[pub.mediaType, pub.country, pub.email]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-2.5 px-3 font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                          {pub.publisherId || '—'}
+                        </td>
+
+                        <td className="py-2.5 px-3 whitespace-nowrap text-slate-700 font-medium">
+                          {pub.network} {pub.region}
+                        </td>
+
+                        <td className="py-2.5 px-3">
+                          <div
+                            className="flex items-end gap-0.5 h-6 w-20"
+                            title={recentHistory
+                              .map(
+                                (h) =>
+                                  `${h.monthLabel}: ${formatCurrency(
+                                    h.revenue,
+                                    pub.currency
+                                  )}`
+                              )
+                              .join(' | ')}
+                          >
+                            {recentHistory.map((h) => {
+                              const pct =
+                                maxH > 0 ? Math.round((h.revenue / maxH) * 100) : 0;
+                              return (
+                                <div
+                                  key={h.monthKey}
+                                  className={`flex-1 rounded-t-xs ${
+                                    h.revenue === 0
+                                      ? 'bg-slate-200'
+                                      : pub.segment === 'dropped'
+                                        ? 'bg-red-500'
+                                        : pub.segment === 'rising'
+                                          ? 'bg-emerald-500'
+                                          : 'bg-blue-600'
+                                  }`}
+                                  style={{ height: `${Math.max(10, pct)}%` }}
+                                />
+                              );
+                            })}
+                          </div>
+                        </td>
+
+                        <td className="py-2.5 px-3 whitespace-nowrap text-slate-700 font-mono text-[11px]">
+                          {pub.joiningMonth || pub.joinDate || '—'}
+                        </td>
+
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                          {formatCurrency(pub.prevRevenue, pub.currency)}
+                        </td>
+
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                          {formatCurrency(pub.latestRevenue, pub.currency)}
+                        </td>
+
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                          {formatCurrency(pub.totalRevenue, pub.currency)}
+                        </td>
+
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          {pub.momChangePct === null ? (
+                            <span className="text-slate-400">—</span>
+                          ) : (
+                            <span
+                              className={
+                                pub.momChangePct >= 0
+                                  ? 'text-emerald-700 font-medium'
+                                  : 'text-red-600 font-medium'
+                              }
+                            >
+                              {pub.momChangePct >= 0 ? '+' : ''}
+                              {pub.momChangePct.toFixed(1)}%
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          <div className="text-slate-800">
+                            {formatInt(pub.latestClicks)} clk
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {formatInt(pub.latestTransactions)} ord ·{' '}
+                            {pub.conversionRate.toFixed(1)}%
+                          </div>
+                        </td>
+
+                        <td className="py-2.5 px-3 max-w-[250px]">
+                          <div>{segmentLabel(pub.segment)}</div>
+                          <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                            {pub.reasonSummary}
+                          </div>
+                        </td>
+
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-2">
+                            {contacted && (
+                              <span
+                                title={`Contacted on ${new Date(
+                                  contacted.contactedAt
+                                ).toLocaleDateString()}`}
+                                className="text-emerald-700 inline-flex items-center gap-1 text-[11px]"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Sent
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => onOpenOutreach(pub)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors cursor-pointer"
+                            >
+                              <Mail className="w-3.5 h-3.5" />
+                              Analyze / Email
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+          {filtered.length > 200 && (
+            <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 text-xs text-slate-500">
+              Showing top 200 of {filtered.length} publishers. Narrow with
+              search, network, or region filters, or Export CSV for the full
+              list.
+            </div>
+          )}
+        </div>
+      )}
+
+      <ExcelExportModal
+        isOpen={isExcelModalOpen}
+        onClose={() => setIsExcelModalOpen(false)}
+        allPublishers={allNetworkInsights || insights}
+        availableMonths={availableMonths}
+        activeMonthKeys={activeMonthKeys}
+        activeNetwork={selectedNetwork}
+        activeRegion={selectedRegion}
+        customEmails={customEmails}
+        defaultSegment={
+          activeSegment === 'top' ||
+          activeSegment === 'rising' ||
+          activeSegment === 'all'
+            ? (activeSegment as ExcelSegmentOption)
+            : 'dropped'
+        }
+      />
     </div>
   );
 };
