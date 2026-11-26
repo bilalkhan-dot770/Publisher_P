@@ -71,7 +71,7 @@ export interface DirectoryPublisher {
   mediaType?: string;
 }
 
-export const CURRENT_PARSER_VERSION = 6;
+export const CURRENT_PARSER_VERSION = 7;
 
 export interface LinkedSheet {
   id: string;

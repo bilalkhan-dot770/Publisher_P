@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowRight,
@@ -8,6 +8,7 @@ import {
   MousePointerClick,
   TrendingDown,
   TrendingUp,
+  Upload,
   UserPlus,
 } from 'lucide-react';
 import {
@@ -30,6 +31,7 @@ interface OverviewViewProps {
   onOpenAddSheet: () => void;
   hasGoogleToken: boolean;
   onGoogleLogin: () => void;
+  onImportBackupFile?: (file: File) => Promise<string>;
   newJoinedCountLatest?: number;
   newJoinedMonthLabel?: string;
   newJoinedTotal?: number;
@@ -47,11 +49,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onOpenAddSheet,
   hasGoogleToken,
   onGoogleLogin,
+  onImportBackupFile,
   newJoinedCountLatest,
   newJoinedMonthLabel,
   newJoinedTotal,
 }) => {
   const [hoveredMonthKey, setHoveredMonthKey] = useState<string | null>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
 
   const primaryCurrency = sheets[0]?.currency || '$';
 
@@ -276,7 +280,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               hundreds toward thousands, or send clicks without converting.
             </p>
           </div>
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             {!hasGoogleToken && (
               <button
                 type="button"
@@ -285,6 +289,31 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               >
                 Connect Google Sheets
               </button>
+            )}
+            {onImportBackupFile && (
+              <>
+                <input
+                  ref={backupInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) {
+                      await onImportBackupFile(file).catch(() => undefined);
+                    }
+                  }}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => backupInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Import Backup (.json)
+                </button>
+              </>
             )}
             <button
               type="button"

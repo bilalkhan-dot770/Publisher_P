@@ -1,4 +1,5 @@
 import {
+  DirectoryPublisher,
   LinkedSheet,
   PublisherInsight,
   PublisherMonthlyPoint,
@@ -94,6 +95,23 @@ export function analyzePublishers(
         ? orderedMonthKeys[orderedMonthKeys.length - 2]
         : null;
 
+    // Build directory fallback lookup by ID, normalized name, and compact name so Partner Details / All Partners emails always attach
+    const dirById = new Map<string, DirectoryPublisher>();
+    const dirByName = new Map<string, DirectoryPublisher>();
+    const dirByCompact = new Map<string, DirectoryPublisher>();
+    const compact = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+    for (const d of sheet.directoryPublishers || []) {
+      const norm = d.publisherName.toLowerCase().replace(/\s+/g, ' ').trim();
+      if (norm) dirByName.set(norm, d);
+      const cmp = compact(d.publisherName);
+      if (cmp.length >= 3) dirByCompact.set(cmp, d);
+      if (d.publisherId) {
+        const cleanId = d.publisherId.trim().replace(/^0+/, '') || d.publisherId.trim();
+        if (cleanId) dirById.set(cleanId.toLowerCase(), d);
+      }
+    }
+
     // Group rows by publisherKey within this sheet
     const byPub = new Map<string, PublisherMonthlyRow[]>();
     for (const row of sheet.publisherRows) {
@@ -116,11 +134,22 @@ export function analyzePublishers(
       >();
 
       let displayName = rows[0].publisherName;
-      const pubId = rows.find((r) => r.publisherId)?.publisherId;
-      const email = rows.find((r) => r.email)?.email;
-      const country = rows.find((r) => r.country)?.country;
-      const mediaType = rows.find((r) => r.mediaType)?.mediaType;
-      const joinDate = rows.find((r) => r.joinDate)?.joinDate;
+      const rowPubId = rows.find((r) => r.publisherId)?.publisherId;
+      const normName = displayName.toLowerCase().replace(/\s+/g, ' ').trim();
+      const cmpName = compact(displayName);
+      const normId = rowPubId
+        ? (rowPubId.trim().replace(/^0+/, '') || rowPubId.trim()).toLowerCase()
+        : '';
+      const dirMatch =
+        (normId ? dirById.get(normId) : undefined) ||
+        dirByName.get(normName) ||
+        (cmpName.length >= 3 ? dirByCompact.get(cmpName) : undefined);
+
+      const pubId = rowPubId || dirMatch?.publisherId;
+      const email = rows.find((r) => r.email)?.email || dirMatch?.email;
+      const country = rows.find((r) => r.country)?.country || dirMatch?.country;
+      const mediaType = rows.find((r) => r.mediaType)?.mediaType || dirMatch?.mediaType;
+      const joinDate = rows.find((r) => r.joinDate)?.joinDate || dirMatch?.joinDate;
 
       for (const r of rows) {
         if (r.publisherName.length > displayName.length) {

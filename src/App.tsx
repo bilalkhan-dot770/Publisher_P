@@ -685,6 +685,69 @@ export default function App() {
     });
   };
 
+  const handleExportBackup = useCallback(() => {
+    const payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      sheets,
+      outreachMap,
+      customEmails,
+      thresholds,
+      fxRates,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `affiliatepulse-backup-${new Date()
+      .toISOString()
+      .slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [sheets, outreachMap, customEmails, thresholds, fxRates]);
+
+  const handleImportBackupFile = useCallback(
+    async (file: File): Promise<string> => {
+      const text = await file.text();
+      let parsed: {
+        sheets?: LinkedSheet[];
+        outreachMap?: Record<string, OutreachRecord>;
+        customEmails?: Record<string, string>;
+        thresholds?: ThresholdConfig;
+        fxRates?: FxRatesConfig;
+      };
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        throw new Error('Invalid backup JSON file.');
+      }
+      if (!parsed || !Array.isArray(parsed.sheets) || parsed.sheets.length === 0) {
+        throw new Error('This backup file does not contain any tracker sheets.');
+      }
+      setSheets(parsed.sheets);
+      if (parsed.outreachMap && typeof parsed.outreachMap === 'object') {
+        setOutreachMap(parsed.outreachMap);
+      }
+      if (parsed.customEmails && typeof parsed.customEmails === 'object') {
+        setCustomEmails(parsed.customEmails);
+      }
+      if (parsed.thresholds && typeof parsed.thresholds === 'object') {
+        setThresholds(parsed.thresholds);
+      }
+      if (parsed.fxRates && typeof parsed.fxRates === 'object') {
+        setFxRates(parsed.fxRates);
+      }
+      const outreachCount = parsed.outreachMap
+        ? Object.keys(parsed.outreachMap).length
+        : 0;
+      setAuthError(null);
+      return `Restored ${parsed.sheets.length} sheet(s) and ${outreachCount} outreach log(s).`;
+    },
+    []
+  );
+
   const sheetsNeedingResync = sheets.filter(
     (s) => s.sourceType === 'google_sheet' && s.needsResync
   );
@@ -791,6 +854,7 @@ export default function App() {
             onOpenAddSheet={() => setIsAddSheetOpen(true)}
             hasGoogleToken={hasGoogleToken}
             onGoogleLogin={handleGoogleLogin}
+            onImportBackupFile={handleImportBackupFile}
             newJoinedCountLatest={latestJoinSummary.count}
             newJoinedMonthLabel={latestJoinSummary.label}
             newJoinedTotal={latestJoinSummary.total}
@@ -870,6 +934,8 @@ export default function App() {
             onRemoveSheet={handleRemoveSheet}
             onUpdateSheetMeta={handleUpdateSheetMeta}
             onOpenAddSheet={() => setIsAddSheetOpen(true)}
+            onExportBackup={handleExportBackup}
+            onImportBackupFile={handleImportBackupFile}
           />
         )}
 

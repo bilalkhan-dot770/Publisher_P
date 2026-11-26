@@ -1,11 +1,13 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Download,
   ExternalLink,
   Plus,
   RefreshCw,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { LinkedSheet } from '../types/affiliate';
 import { formatCurrency, formatInt } from '../utils/analyzer';
@@ -19,6 +21,8 @@ interface SheetsManagerViewProps {
     updates: { network?: string; region?: string; currency?: string; name?: string }
   ) => void;
   onOpenAddSheet: () => void;
+  onExportBackup?: () => void;
+  onImportBackupFile?: (file: File) => Promise<string>;
 }
 
 export const SheetsManagerView: React.FC<SheetsManagerViewProps> = ({
@@ -27,30 +31,103 @@ export const SheetsManagerView: React.FC<SheetsManagerViewProps> = ({
   onRemoveSheet,
   onUpdateSheetMeta,
   onOpenAddSheet,
+  onExportBackup,
+  onImportBackupFile,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [backupNotice, setBackupNotice] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleBackupUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !onImportBackupFile) return;
+    try {
+      const msg = await onImportBackupFile(file);
+      setBackupNotice({ type: 'ok', text: msg });
+    } catch (err) {
+      setBackupNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to import backup.',
+      });
+    }
+  };
 
   return (
     <div className="space-y-4">
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-base font-semibold text-slate-900">
-            Connected Affiliate Sheets &amp; CSV Imports
-          </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Manage all your network and region spreadsheets. Add new sheet
-            links anytime as you expand to new advertisers or regions.
-          </p>
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Connected Affiliate Sheets &amp; CSV Imports
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Manage all your network and region spreadsheets. Transfer all
+              synced sheets &amp; email logs between domains (e.g. AI Studio to
+              Cloudflare) with Backup Export / Import.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onExportBackup && (
+              <button
+                type="button"
+                onClick={() => {
+                  onExportBackup();
+                  setBackupNotice({
+                    type: 'ok',
+                    text: `Exported backup JSON with ${sheets.length} sheet(s). Open your Cloudflare site and click "Import Backup (.json)" to restore everything instantly.`,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export Backup (.json)
+              </button>
+            )}
+            {onImportBackupFile && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  onChange={handleBackupUpload}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Import Backup (.json)
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={onOpenAddSheet}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Link New Google Sheet
+            </button>
+          </div>
         </div>
-        <button
-          type="button"
-          onClick={onOpenAddSheet}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          Link New Google Sheet
-        </button>
+        {backupNotice && (
+          <div
+            className={`p-2.5 rounded-lg border text-xs ${
+              backupNotice.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-red-50 border-red-200 text-red-700'
+            }`}
+          >
+            {backupNotice.text}
+          </div>
+        )}
       </div>
 
       <div className="space-y-3">

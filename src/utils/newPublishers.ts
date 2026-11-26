@@ -50,14 +50,20 @@ export function buildNewJoinedPublishers(
       : null;
   const q = (options?.searchQuery || '').trim().toLowerCase();
 
-  // Map insights per sheet by normalized name and publisherId for quick enrichment
+  // Map insights per sheet by normalized name and normalized publisherId for quick enrichment
+  const normId = (raw?: string) => {
+    const s = (raw || '').trim();
+    if (!s) return '';
+    return (s.replace(/^0+/, '') || s).toLowerCase();
+  };
   const insightBySheetAndName = new Map<string, PublisherInsight>();
   const insightBySheetAndId = new Map<string, PublisherInsight>();
   for (const ins of insights) {
     const normName = ins.publisherName.toLowerCase().replace(/\s+/g, ' ').trim();
     insightBySheetAndName.set(`${ins.sheetId}::${normName}`, ins);
-    if (ins.publisherId) {
-      insightBySheetAndId.set(`${ins.sheetId}::${ins.publisherId.trim()}`, ins);
+    const idKey = normId(ins.publisherId);
+    if (idKey) {
+      insightBySheetAndId.set(`${ins.sheetId}::${idKey}`, ins);
     }
   }
 
@@ -126,8 +132,9 @@ export function buildNewJoinedPublishers(
       if (!parsedJoin) continue;
 
       const pubId = dir.publisherId || act?.publisherId;
+      const pubIdKey = normId(pubId);
       const ins =
-        (pubId ? insightBySheetAndId.get(`${sheet.id}::${pubId.trim()}`) : undefined) ||
+        (pubIdKey ? insightBySheetAndId.get(`${sheet.id}::${pubIdKey}`) : undefined) ||
         insightBySheetAndName.get(`${sheet.id}::${norm}`);
 
       const joinMonthMetrics = act?.byMonth.get(parsedJoin.monthKey);
@@ -145,7 +152,7 @@ export function buildNewJoinedPublishers(
         joinDate: dir.joinDate || act?.joinDate || parsedJoin.monthLabel,
         joiningMonthKey: parsedJoin.monthKey,
         joiningMonthLabel: parsedJoin.monthLabel,
-        email: dir.email || act?.email,
+        email: dir.email || act?.email || ins?.email,
         country: dir.country || act?.country,
         mediaType: dir.mediaType || act?.mediaType,
         joiningMonthRevenue: joinMonthMetrics?.rev ?? 0,
@@ -165,9 +172,10 @@ export function buildNewJoinedPublishers(
         parseJoinDateMonth(act.joinDate) || act.firstNewMonth || null;
       if (!parsedJoin) continue;
 
+      const actIdKey = normId(act.publisherId);
       const ins =
-        (act.publisherId
-          ? insightBySheetAndId.get(`${sheet.id}::${act.publisherId.trim()}`)
+        (actIdKey
+          ? insightBySheetAndId.get(`${sheet.id}::${actIdKey}`)
           : undefined) || insightBySheetAndName.get(`${sheet.id}::${norm}`);
 
       const joinMonthMetrics = act.byMonth.get(parsedJoin.monthKey);
@@ -184,7 +192,7 @@ export function buildNewJoinedPublishers(
         joinDate: act.joinDate || parsedJoin.monthLabel,
         joiningMonthKey: parsedJoin.monthKey,
         joiningMonthLabel: parsedJoin.monthLabel,
-        email: act.email,
+        email: act.email || ins?.email,
         country: act.country,
         mediaType: act.mediaType,
         joiningMonthRevenue: joinMonthMetrics?.rev ?? 0,

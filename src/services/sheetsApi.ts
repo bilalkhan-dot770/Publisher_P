@@ -776,26 +776,160 @@ interface DirectoryEntry {
   publisherId?: string;
 }
 
+interface DirectoryLookup {
+  byName: Map<string, DirectoryEntry>;
+  byId: Map<string, DirectoryEntry>;
+  byCompact: Map<string, DirectoryEntry>;
+}
+
+function normalizePubId(raw?: string): string {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  const stripped = s.replace(/^0+/, '');
+  return (stripped || s).toLowerCase();
+}
+
+function compactPubName(raw?: string): string {
+  return String(raw ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function mergeDirEntry(
+  existing: DirectoryEntry | undefined,
+  incoming: DirectoryEntry
+): DirectoryEntry {
+  if (!existing) return { ...incoming };
+  return {
+    publisherName:
+      incoming.publisherName.length > existing.publisherName.length
+        ? incoming.publisherName
+        : existing.publisherName,
+    joinDate: existing.joinDate || incoming.joinDate,
+    email: existing.email || incoming.email,
+    country: existing.country || incoming.country,
+    mediaType: existing.mediaType || incoming.mediaType,
+    publisherId: existing.publisherId || incoming.publisherId,
+  };
+}
+
+function addDirectoryEntriesToLookup(
+  lookup: DirectoryLookup,
+  entries: Map<string, DirectoryEntry>
+) {
+  for (const [k, v] of entries.entries()) {
+    lookup.byName.set(k, mergeDirEntry(lookup.byName.get(k), v));
+    if (v.publisherId) {
+      const idKey = normalizePubId(v.publisherId);
+      if (idKey) {
+        lookup.byId.set(idKey, mergeDirEntry(lookup.byId.get(idKey), v));
+      }
+    }
+    const cmpKey = compactPubName(v.publisherName);
+    if (cmpKey && cmpKey.length >= 3) {
+      lookup.byCompact.set(
+        cmpKey,
+        mergeDirEntry(lookup.byCompact.get(cmpKey), v)
+      );
+    }
+  }
+}
+
+function lookupDirectoryEntry(
+  directory: Map<string, DirectoryEntry> | DirectoryLookup | undefined,
+  rawName: string,
+  rawId?: string
+): DirectoryEntry | undefined {
+  if (!directory) return undefined;
+  const nameKey = rawName.toLowerCase().replace(/\s+/g, ' ').trim();
+  if (directory instanceof Map) {
+    return directory.get(nameKey);
+  }
+  const idKey = normalizePubId(rawId);
+  if (idKey) {
+    const byId = directory.byId.get(idKey);
+    if (byId) return byId;
+  }
+  const byName = directory.byName.get(nameKey);
+  if (byName) return byName;
+  const cmpKey = compactPubName(rawName);
+  if (cmpKey && cmpKey.length >= 3) {
+    return directory.byCompact.get(cmpKey);
+  }
+  return undefined;
+}
+
 function parsePublisherDirectory(grid: string[][]): Map<string, DirectoryEntry> {
   const map = new Map<string, DirectoryEntry>();
   const headerIdx = findHeaderRowIndex(grid, [
     'publisher',
     'partner',
+    'media partner',
+    'account',
     'date accepted',
     'date of joining',
     'join date',
     'joining',
     'cid',
     'website',
+    'email',
+    'contactname',
+    'contact name',
   ]);
   if (headerIdx === -1) return map;
 
   const headers = (grid[headerIdx] || []).map((h) => String(h ?? '').trim());
   const colName = findColumnIndex(
     headers,
-    ['publisher name', 'publisher', 'partner', 'partner name', 'company name', 'account name', 'name'],
-    ['publisher', 'partner', 'company'],
-    ['id', 'cid', 'commission', 'revenue', 'sales', 'date', 'join', 'month']
+    [
+      'publisher name',
+      'publisher',
+      'partner name',
+      'media partner name',
+      'media partner',
+      'partner',
+      'account name',
+      'account',
+      'company name',
+      'publishername',
+      'partnername',
+      'mediapartnername',
+      'mediapartner',
+      'accountname',
+      'name',
+    ],
+    ['publisher', 'partner', 'company', 'account'],
+    [
+      'id',
+      'cid',
+      'commission',
+      'revenue',
+      'sales',
+      'date',
+      'join',
+      'month',
+      'email',
+      'contact',
+      'phone',
+      'domain',
+      'category',
+      'categories',
+      'status',
+      'type',
+      'group',
+      'manager',
+      'owner',
+      'tier',
+      'url',
+      'website',
+      'link',
+      'country',
+      'state',
+      'city',
+      'address',
+      'currency',
+      'tax',
+    ]
   );
   const colId = findColumnIndex(
     headers,
@@ -804,6 +938,7 @@ function parsePublisherDirectory(grid: string[][]): Map<string, DirectoryEntry> 
       'publisher cid',
       'publisher id',
       'partner id',
+      'media partner id',
       'pub id',
       'affiliate id',
       'awin id',
@@ -811,10 +946,21 @@ function parsePublisherDirectory(grid: string[][]): Map<string, DirectoryEntry> 
       'account id',
       'publisherid',
       'partnerid',
+      'mediapartnerid',
+      'accountid',
       'id',
     ],
-    ['cid', 'publisher id', 'partner id', 'pub id', 'affiliate id', 'awin id'],
-    ['email', 'paid']
+    [
+      'cid',
+      'publisher id',
+      'partner id',
+      'media partner id',
+      'pub id',
+      'affiliate id',
+      'awin id',
+      'account id',
+    ],
+    ['email', 'paid', 'moz', 'domain', 'authority']
   );
   const colJoin = findColumnIndex(
     headers,
@@ -839,7 +985,42 @@ function parsePublisherDirectory(grid: string[][]): Map<string, DirectoryEntry> 
     ],
     ['date of joining', 'joining', 'accepted', 'join', 'membership', 'approval date']
   );
-  const colEmail = findColumnIndex(headers, ['email', 'publisher email', 'contact email', 'e mail'], ['email']);
+  let colEmail = findColumnIndex(
+    headers,
+    [
+      'email',
+      'publisher email',
+      'partner email',
+      'contact email',
+      'e mail',
+      'email address',
+    ],
+    ['email']
+  );
+  if (colEmail === -1) {
+    // Fallback: detect any column containing @ emails across first 15 rows
+    const colCounts = new Map<number, number>();
+    const scanEnd = Math.min(grid.length, headerIdx + 20);
+    for (let r = headerIdx + 1; r < scanEnd; r++) {
+      const row = grid[r] || [];
+      for (let c = 0; c < row.length; c++) {
+        const val = String(row[c] ?? '').trim();
+        if (val.includes('@') && val.includes('.')) {
+          colCounts.set(c, (colCounts.get(c) || 0) + 1);
+        }
+      }
+    }
+    let bestCol = -1;
+    let bestCount = 1;
+    for (const [c, cnt] of colCounts.entries()) {
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        bestCol = c;
+      }
+    }
+    colEmail = bestCol;
+  }
+
   const colCountry = findColumnIndex(headers, ['country', 'primary region', 'region'], ['country']);
   const colType = findColumnIndex(
     headers,
@@ -847,47 +1028,39 @@ function parsePublisherDirectory(grid: string[][]): Map<string, DirectoryEntry> 
     ['media type', 'promotional method', 'promotional type', 'sector']
   );
 
-  if (colName === -1) return map;
+  if (colName === -1 && colId === -1) return map;
 
   for (let r = headerIdx + 1; r < grid.length; r++) {
     const row = grid[r];
     if (!row) continue;
-    const name = String(row[colName] ?? '').trim();
+    const rawName = colName !== -1 ? String(row[colName] ?? '').trim() : '';
+    const publisherId = colId !== -1 ? String(row[colId] ?? '').trim() : undefined;
+    const name = rawName || (publisherId ? `Publisher ${publisherId}` : '');
     if (!name || /^\d+\.\d+$/.test(name)) continue;
     const lowerN = name.toLowerCase();
     if (lowerN === 'total' || lowerN === 'totals' || lowerN === 'grand total') {
       continue;
     }
-    const key = lowerN.replace(/\s+/g, ' ').trim();
+    const key =
+      rawName
+        ? rawName.toLowerCase().replace(/\s+/g, ' ').trim()
+        : `__id__:${normalizePubId(publisherId)}`;
     const joinDate = colJoin !== -1 ? String(row[colJoin] ?? '').trim() : undefined;
-    const email = colEmail !== -1 ? String(row[colEmail] ?? '').trim() : undefined;
+    const emailRaw = colEmail !== -1 ? String(row[colEmail] ?? '').trim() : undefined;
+    const email = emailRaw && emailRaw.includes('@') ? emailRaw : undefined;
     const country = colCountry !== -1 ? String(row[colCountry] ?? '').trim() : undefined;
     const mediaType = colType !== -1 ? String(row[colType] ?? '').trim() : undefined;
-    const publisherId = colId !== -1 ? String(row[colId] ?? '').trim() : undefined;
 
     const existing = map.get(key);
-    if (!existing) {
-      map.set(key, {
-        publisherName: name,
-        joinDate: joinDate || undefined,
-        email: email && email.includes('@') ? email : undefined,
-        country: country || undefined,
-        mediaType: mediaType || undefined,
-        publisherId: publisherId || undefined,
-      });
-    } else {
-      map.set(key, {
-        publisherName:
-          name.length > existing.publisherName.length
-            ? name
-            : existing.publisherName,
-        joinDate: existing.joinDate || joinDate || undefined,
-        email: existing.email || (email && email.includes('@') ? email : undefined),
-        country: existing.country || country || undefined,
-        mediaType: existing.mediaType || mediaType || undefined,
-        publisherId: existing.publisherId || publisherId || undefined,
-      });
-    }
+    const incoming: DirectoryEntry = {
+      publisherName: rawName || name,
+      joinDate: joinDate || undefined,
+      email,
+      country: country || undefined,
+      mediaType: mediaType || undefined,
+      publisherId: publisherId || undefined,
+    };
+    map.set(key, mergeDirEntry(existing, incoming));
   }
   return map;
 }
@@ -897,7 +1070,7 @@ export function parsePublisherTabRows(
   sheetId: string,
   tabName: string,
   fallbackMonth?: { monthKey: string; monthLabel: string },
-  directory?: Map<string, DirectoryEntry>
+  directory?: Map<string, DirectoryEntry> | DirectoryLookup
 ): {
   rows: PublisherMonthlyRow[];
   headers: string[];
@@ -933,6 +1106,8 @@ export function parsePublisherTabRows(
     [
       'publisher name',
       'publisher',
+      'media partner name',
+      'media partner',
       'partner',
       'partner name',
       'affiliate name',
@@ -943,6 +1118,10 @@ export function parsePublisherTabRows(
       'account name',
       'site name',
       'site',
+      'publishername',
+      'partnername',
+      'mediapartnername',
+      'mediapartner',
     ],
     ['publisher', 'partner', 'affiliate', 'website'],
     [
@@ -975,6 +1154,7 @@ export function parsePublisherTabRows(
     headers,
     [
       'partner id',
+      'media partner id',
       'publisher id',
       'pub id',
       'affiliate id',
@@ -985,10 +1165,12 @@ export function parsePublisherTabRows(
       'account id',
       'publisherid',
       'partnerid',
+      'mediapartnerid',
+      'accountid',
       'affiliateid',
       'id',
     ],
-    ['partner id', 'publisher id', 'pub id', 'affiliate id', 'awin id'],
+    ['partner id', 'media partner id', 'publisher id', 'pub id', 'affiliate id', 'awin id', 'account id'],
     ['email', 'paid']
   );
 
@@ -1093,8 +1275,7 @@ export function parsePublisherTabRows(
     }
     if (!rowMonth) continue;
 
-    const nameKey = rawName.toLowerCase().replace(/\s+/g, ' ').trim();
-    const dirEntry = directory?.get(nameKey);
+    const dirEntry = lookupDirectoryEntry(directory, rawName, rawId);
 
     const email =
       (colEmail !== -1 ? String(row[colEmail] ?? '').trim() : '') ||
@@ -1293,7 +1474,7 @@ export async function syncGoogleSpreadsheet(
     const params = new URLSearchParams();
     for (const title of chunk) {
       const escaped = title.replace(/'/g, "''");
-      params.append('ranges', `'${escaped}'!A1:AD5000`);
+      params.append('ranges', `'${escaped}'!A1:AZ10000`);
     }
     params.append('valueRenderOption', 'UNFORMATTED_VALUE');
     params.append('dateTimeRenderOption', 'FORMATTED_STRING');
@@ -1331,6 +1512,11 @@ export async function syncGoogleSpreadsheet(
   const tabsInspection: TabInspection[] = [];
   const handledTabs = new Set<string>();
   const directory = new Map<string, DirectoryEntry>();
+  const directoryLookup: DirectoryLookup = {
+    byName: directory,
+    byId: new Map<string, DirectoryEntry>(),
+    byCompact: new Map<string, DirectoryEntry>(),
+  };
 
   for (const title of tabTitles) {
     const lower = title.toLowerCase().trim();
@@ -1339,20 +1525,7 @@ export async function syncGoogleSpreadsheet(
     // Extract directory metadata (IDs, Join Dates, Emails) even from ignored analysis tabs like Publisher Trend
     if (lower.includes('publisher trend')) {
       const trendDir = parsePublisherDirectory(grid);
-      for (const [k, v] of trendDir.entries()) {
-        const existing = directory.get(k);
-        if (!existing) directory.set(k, v);
-        else {
-          directory.set(k, {
-            publisherName: existing.publisherName || v.publisherName,
-            joinDate: existing.joinDate || v.joinDate,
-            email: existing.email || v.email,
-            country: existing.country || v.country,
-            mediaType: existing.mediaType || v.mediaType,
-            publisherId: existing.publisherId || v.publisherId,
-          });
-        }
-      }
+      addDirectoryEntriesToLookup(directoryLookup, trendDir);
     }
 
     if (IGNORED_WORKBOOK_TABS.some((ignored) => lower.includes(ignored))) {
@@ -1375,29 +1548,27 @@ export async function syncGoogleSpreadsheet(
       lower === 'joined publishers' ||
       lower === 'publisher directory' ||
       lower === 'partners' ||
+      lower === 'all partners' ||
+      lower === 'partner details' ||
+      lower === 'partners details' ||
+      lower === 'partner list' ||
+      lower === 'partners list' ||
+      lower === 'media partners' ||
       lower === 'cj_report' ||
       lower.includes('publisher list') ||
       lower.includes('joined publisher') ||
       lower.includes('publisher roster') ||
+      lower.includes('partner detail') ||
+      lower.includes('all partner') ||
+      lower.includes('partner list') ||
+      lower.includes('partner roster') ||
+      lower.includes('media partner') ||
       lower.includes('directory');
 
     if (isDirectoryTab) {
       handledTabs.add(title);
       const dir = parsePublisherDirectory(grid);
-      for (const [k, v] of dir.entries()) {
-        const existing = directory.get(k);
-        if (!existing) directory.set(k, v);
-        else {
-          directory.set(k, {
-            publisherName: existing.publisherName || v.publisherName,
-            joinDate: existing.joinDate || v.joinDate,
-            email: existing.email || v.email,
-            country: existing.country || v.country,
-            mediaType: existing.mediaType || v.mediaType,
-            publisherId: existing.publisherId || v.publisherId,
-          });
-        }
-      }
+      addDirectoryEntriesToLookup(directoryLookup, dir);
       tabsInspection.push({
         title,
         rowCount: grid.length,
@@ -1429,6 +1600,31 @@ export async function syncGoogleSpreadsheet(
     }
   }
 
+  // Pass 1.5: Pre-index any non-month tab that has no monthly sales metrics (e.g. "All Partners", "Partner Details", "Contacts")
+  // BEFORE running Pass 2 on monthly tabs, regardless of tab order in the workbook!
+  for (const title of tabTitles) {
+    if (handledTabs.has(title)) continue;
+    if (tabToMonthFromSummary.has(title.toLowerCase()) || parseMonthInfo(title)) {
+      continue;
+    }
+    const grid = allGrids[title] || [];
+    const probe = parsePublisherTabRows(grid, sheet.id, title, undefined);
+    if (probe.rows.length === 0) {
+      const dir = parsePublisherDirectory(grid);
+      if (dir.size > 0) {
+        handledTabs.add(title);
+        addDirectoryEntriesToLookup(directoryLookup, dir);
+        tabsInspection.push({
+          title,
+          rowCount: grid.length,
+          detectedType: 'publisher_directory',
+          headers: grid[0] || [],
+          parsedRows: dir.size,
+        });
+      }
+    }
+  }
+
   let publisherRows: PublisherMonthlyRow[] = [];
 
   for (const title of tabTitles) {
@@ -1444,7 +1640,7 @@ export async function syncGoogleSpreadsheet(
       sheet.id,
       title,
       fallbackMonth,
-      directory
+      directoryLookup
     );
     if (parsed.rows.length > 0) {
       publisherRows = [...publisherRows, ...parsed.rows];
@@ -1452,20 +1648,7 @@ export async function syncGoogleSpreadsheet(
       // Fallback: non-month tab that didn't match sales columns may still be a Publisher Roster with Date of Joining
       const fallbackDir = parsePublisherDirectory(grid);
       if (fallbackDir.size > 0) {
-        for (const [k, v] of fallbackDir.entries()) {
-          const existing = directory.get(k);
-          if (!existing) directory.set(k, v);
-          else {
-            directory.set(k, {
-              publisherName: existing.publisherName || v.publisherName,
-              joinDate: existing.joinDate || v.joinDate,
-              email: existing.email || v.email,
-              country: existing.country || v.country,
-              mediaType: existing.mediaType || v.mediaType,
-              publisherId: existing.publisherId || v.publisherId,
-            });
-          }
-        }
+        addDirectoryEntriesToLookup(directoryLookup, fallbackDir);
       }
     }
     tabsInspection.push({
@@ -1482,6 +1665,7 @@ export async function syncGoogleSpreadsheet(
   // Build deduplicated directoryPublishers list (including publishers with Date of Joining who may have 0 sales yet)
   const dirPubMap = new Map<string, DirectoryPublisher>();
   for (const [k, d] of directory.entries()) {
+    if (k.startsWith('__id__:')) continue;
     const parsedJoin = parseJoinDateMonth(d.joinDate);
     dirPubMap.set(k, {
       publisherKey: k,

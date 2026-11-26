@@ -59,6 +59,20 @@ export const googleSignIn = async (): Promise<{
     }
     cachedAccessToken = credential.accessToken;
     return { user: result.user, accessToken: cachedAccessToken };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const msg = err instanceof Error ? err.message : String(err || '');
+    if (
+      code === 'auth/unauthorized-domain' ||
+      msg.includes('auth/unauthorized-domain')
+    ) {
+      const host =
+        typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+      throw new Error(
+        `Domain "${host}" is not authorized for Google Sign-In yet. Open Firebase Console -> Project "${firebaseConfig.projectId}" -> Authentication -> Settings -> Authorized domains -> click Add domain and enter "${host}".`
+      );
+    }
+    throw err;
   } finally {
     isSigningIn = false;
   }
