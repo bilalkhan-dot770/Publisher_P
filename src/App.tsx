@@ -677,6 +677,13 @@ export default function App() {
     setOutreachMap((prev) => ({ ...prev, [uid]: record }));
   };
 
+  const handleMarkContactedBatch = useCallback(
+    (records: Record<string, OutreachRecord>) => {
+      setOutreachMap((prev) => ({ ...prev, ...records }));
+    },
+    []
+  );
+
   const handleDeleteOutreach = (uid: string) => {
     setOutreachMap((prev) => {
       const next = { ...prev };
@@ -918,9 +925,12 @@ export default function App() {
 
         {activeTab === 'outreach' && (
           <OutreachLogView
+            sheets={sheets}
             publishers={fullHistoryInsights}
             outreachMap={outreachMap}
+            customEmails={customEmails}
             onSaveOutreach={handleMarkContacted}
+            onSaveOutreachBatch={handleMarkContactedBatch}
             onDeleteOutreach={handleDeleteOutreach}
             onInspectPublisher={handleInspectPublisher}
             onOpenOutreachDrawer={setActiveOutreachPub}
