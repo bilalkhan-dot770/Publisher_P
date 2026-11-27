@@ -38,6 +38,19 @@ export interface PublisherMonthlyRow {
   rawStatus?: string;
 }
 
+export interface DailyPerformanceRow {
+  sheetId: string;
+  tabName: string;
+  dateKey: string; // YYYY-MM-DD
+  monthKey: string; // YYYY-MM
+  publisherName?: string;
+  publisherId?: string;
+  revenue: number;
+  commission: number;
+  clicks: number;
+  transactions: number;
+}
+
 export interface TabInspection {
   title: string;
   rowCount: number;
@@ -90,6 +103,7 @@ export interface LinkedSheet {
   needsResync?: boolean;
   summaryRows: MonthlySummaryRow[];
   publisherRows: PublisherMonthlyRow[];
+  dailyRows?: DailyPerformanceRow[];
   directoryPublishers?: DirectoryPublisher[];
   tabs: TabInspection[];
 }

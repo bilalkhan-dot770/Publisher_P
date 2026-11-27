@@ -3,6 +3,7 @@ import { User } from 'firebase/auth';
 import { RefreshCw } from 'lucide-react';
 import { ActionQueueView } from './components/ActionQueueView';
 import { AddSheetModal } from './components/AddSheetModal';
+import { EventsView } from './components/EventsView';
 import { FilterToolbar, RevenueTierFilter } from './components/FilterToolbar';
 import { MonthlyTrendsView } from './components/MonthlyTrendsView';
 import { OutreachDrawer } from './components/OutreachDrawer';
@@ -927,6 +928,16 @@ export default function App() {
             onChangeMonth={handleSelectSingleMonth}
             joinedPublishersData={joinedPublishersData}
             customEmails={customEmails}
+          />
+        )}
+
+        {activeTab === 'events' && (
+          <EventsView
+            sheets={filteredSheets}
+            insights={fullHistoryInsights}
+            fxRates={fxRates}
+            onInspectPublisher={handleInspectPublisher}
+            onOpenOutreach={setActiveOutreachPub}
           />
         )}
 

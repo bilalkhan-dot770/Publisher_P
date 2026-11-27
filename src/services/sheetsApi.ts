@@ -1,5 +1,6 @@
 import {
   CURRENT_PARSER_VERSION,
+  DailyPerformanceRow,
   DirectoryPublisher,
   LinkedSheet,
   MonthlySummaryRow,
@@ -323,6 +324,76 @@ export function parseJoinDateMonth(
   }
 
   return parseMonthInfo(s);
+}
+
+export function parseExactDateIso(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const str = String(raw)
+    .trim()
+    .replace(
+      /(?:T|\s+)\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/i,
+      ''
+    )
+    .trim();
+  if (!str) return null;
+
+  const fmt = (y: number, m: number, d: number): string | null => {
+    if (y < 2015 || y > 2040 || m < 1 || m > 12 || d < 1 || d > 31) {
+      return null;
+    }
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    if (
+      dt.getUTCFullYear() !== y ||
+      dt.getUTCMonth() !== m - 1 ||
+      dt.getUTCDate() !== d
+    ) {
+      return null;
+    }
+    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  };
+
+  // Excel/Google Sheets numeric serial date
+  if (/^\d{5}(?:\.\d+)?$/.test(str)) {
+    const serial = Math.floor(Number(str));
+    if (serial >= 40000 && serial <= 60000) {
+      const d = new Date(Date.UTC(1899, 11, 30) + serial * 86400000);
+      return fmt(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+    }
+  }
+
+  // YYYY-MM-DD or YYYY/MM/DD
+  const iso = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+  if (iso) {
+    return fmt(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  }
+
+  // DD/MM/YYYY or MM/DD/YYYY (with 4-digit year)
+  const slash = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (slash) {
+    const a = Number(slash[1]);
+    const b = Number(slash[2]);
+    const y = Number(slash[3]);
+    // If first > 12 it is definitely DD/MM; otherwise assume MM/DD unless b > 12
+    const m = a > 12 ? b : b > 12 ? a : a;
+    const d = a > 12 ? a : b > 12 ? b : b;
+    return fmt(y, m, d);
+  }
+
+  // DD-MMM-YYYY or DD MMM YYYY (e.g. 27-Nov-2026)
+  const dmy = str.match(/^(\d{1,2})[\s/-]+([A-Za-z]+)[\s,/-]+(\d{4})$/);
+  if (dmy) {
+    const m = MONTH_MAP[dmy[2].toLowerCase()];
+    if (m) return fmt(Number(dmy[3]), m, Number(dmy[1]));
+  }
+
+  // MMM DD, YYYY (e.g. Nov 27, 2026)
+  const mdy = str.match(/^([A-Za-z]+)[\s-]+(\d{1,2})[\s,/-]+(\d{4})$/);
+  if (mdy) {
+    const m = MONTH_MAP[mdy[1].toLowerCase()];
+    if (m) return fmt(Number(mdy[3]), m, Number(mdy[2]));
+  }
+
+  return null;
 }
 
 function normalizeHeader(h: string): string {
@@ -1354,6 +1425,119 @@ export function parsePublisherTabRows(
   };
 }
 
+export function parseDailyTabRows(
+  grid: string[][],
+  sheetId: string,
+  tabName: string,
+  requireMultipleDaysInMonth = true
+): DailyPerformanceRow[] {
+  const headerIdx = findHeaderRowIndex(grid, [
+    'date',
+    'day',
+    'transaction date',
+    'event date',
+    'revenue',
+    'sale amount',
+    'sales',
+    'total sales',
+    'commission',
+    'clicks',
+  ]);
+  if (headerIdx === -1) return [];
+
+  const headers = (grid[headerIdx] || []).map((h) => String(h ?? '').trim());
+  const colDate = findColumnIndex(
+    headers,
+    [
+      'date',
+      'day',
+      'event date',
+      'transaction date',
+      'click date',
+      'conversion date',
+      'report date',
+    ],
+    ['date', 'day'],
+    ['join', 'joining', 'joined', 'accepted', 'start', 'approval', 'membership', 'updated']
+  );
+  if (colDate === -1) return [];
+
+  const { colRev, colComm, colClicks, colTx } = resolveSalesMetricsColumns(
+    headers,
+    grid,
+    headerIdx + 1
+  );
+  if (colRev === -1 && colClicks === -1 && colTx === -1 && colComm === -1) {
+    return [];
+  }
+
+  const colPubName = findColumnIndex(
+    headers,
+    ['publisher name', 'publisher', 'partner name', 'partner', 'media partner', 'affiliate'],
+    ['publisher', 'partner', 'affiliate'],
+    ['id', 'cid', 'commission', 'revenue', 'sales', 'click', 'date', 'email']
+  );
+  const colPubId = findColumnIndex(
+    headers,
+    ['publisher id', 'partner id', 'media partner id', 'pub id', 'cid', 'pid'],
+    ['publisher id', 'partner id', 'pub id'],
+    ['email']
+  );
+
+  const rows: DailyPerformanceRow[] = [];
+  const daysPerMonth = new Map<string, Set<string>>();
+
+  for (let r = headerIdx + 1; r < grid.length; r++) {
+    const row = grid[r];
+    if (!row || row.every((c) => !String(c ?? '').trim())) continue;
+
+    const dateKey = parseExactDateIso(row[colDate]);
+    if (!dateKey) continue;
+
+    const monthKey = dateKey.slice(0, 7);
+    const daySet = daysPerMonth.get(monthKey) || new Set<string>();
+    daySet.add(dateKey);
+    daysPerMonth.set(monthKey, daySet);
+
+    const publisherName =
+      colPubName !== -1 ? String(row[colPubName] ?? '').trim() : '';
+    if (
+      publisherName &&
+      ['total', 'totals', 'grand total', 'summary'].includes(
+        publisherName.toLowerCase()
+      )
+    ) {
+      continue;
+    }
+    const publisherId =
+      colPubId !== -1 ? String(row[colPubId] ?? '').trim() : '';
+
+    rows.push({
+      sheetId,
+      tabName,
+      dateKey,
+      monthKey,
+      publisherName: publisherName || undefined,
+      publisherId: publisherId || undefined,
+      revenue: colRev !== -1 ? parseNumber(row[colRev]) : 0,
+      commission: colComm !== -1 ? parseNumber(row[colComm]) : 0,
+      clicks: colClicks !== -1 ? parseNumber(row[colClicks]) : 0,
+      transactions: colTx !== -1 ? parseNumber(row[colTx]) : 0,
+    });
+  }
+
+  if (rows.length === 0) return [];
+
+  if (requireMultipleDaysInMonth) {
+    const hasMultiDayMonth = Array.from(daysPerMonth.values()).some(
+      (s) => s.size >= 2
+    );
+    if (!hasMultiDayMonth) return [];
+  }
+
+  return rows;
+}
+
 export function parseCsvText(text: string): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -1505,6 +1689,7 @@ export async function syncGoogleSpreadsheet(
   }
 
   let summaryRows: MonthlySummaryRow[] = [];
+  let dailyRows: DailyPerformanceRow[] = [];
   const tabToMonthFromSummary = new Map<
     string,
     { monthKey: string; monthLabel: string }
@@ -1575,6 +1760,33 @@ export async function syncGoogleSpreadsheet(
         detectedType: 'publisher_directory',
         headers: grid[0] || [],
         parsedRows: dir.size,
+      });
+      continue;
+    }
+
+    const isExplicitDailyTab =
+      lower.includes('daily') ||
+      lower.includes('day by day') ||
+      lower.includes('day-by-day') ||
+      lower.includes('event') ||
+      lower.includes('black friday') ||
+      lower.includes('bfcm');
+
+    const dailyProbe = parseDailyTabRows(
+      grid,
+      sheet.id,
+      title,
+      !isExplicitDailyTab
+    );
+    if (dailyProbe.length > 0 && (isExplicitDailyTab || !lower.includes('summary'))) {
+      handledTabs.add(title);
+      dailyRows = [...dailyRows, ...dailyProbe];
+      tabsInspection.push({
+        title,
+        rowCount: grid.length,
+        detectedType: 'other',
+        headers: grid[0] || [],
+        parsedRows: dailyProbe.length,
       });
       continue;
     }
@@ -1843,6 +2055,7 @@ export async function syncGoogleSpreadsheet(
     needsResync: false,
     summaryRows: dedupedSummary,
     publisherRows,
+    dailyRows,
     directoryPublishers,
     tabs: tabsInspection,
   };
