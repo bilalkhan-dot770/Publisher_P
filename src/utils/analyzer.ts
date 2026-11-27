@@ -520,16 +520,158 @@ export function analyzePublishers(
   return insights;
 }
 
+export function buildPerformanceTableText(pub: PublisherInsight): string {
+  const cur = pub.currency || '$';
+  const rows = pub.history.map((h) => ({
+    month: h.monthLabel,
+    revenue: formatCurrency(h.revenue, cur),
+    clicks: formatInt(h.clicks),
+    sales: formatInt(h.transactions),
+    cr: `${h.conversionRate.toFixed(2)}%`,
+  }));
+
+  const overallCr =
+    pub.totalClicks > 0
+      ? (pub.totalTransactions / pub.totalClicks) * 100
+      : pub.conversionRate;
+
+  const totalRow = {
+    month: 'Total',
+    revenue: formatCurrency(pub.totalRevenue, cur),
+    clicks: formatInt(pub.totalClicks),
+    sales: formatInt(pub.totalTransactions),
+    cr: `${overallCr.toFixed(2)}%`,
+  };
+
+  const allRows = [
+    {
+      month: 'Month',
+      revenue: 'Revenue',
+      clicks: 'Clicks',
+      sales: 'Sales',
+      cr: 'CR %',
+    },
+    ...rows,
+    totalRow,
+  ];
+
+  const wMonth = Math.max(...allRows.map((r) => r.month.length));
+  const wRev = Math.max(...allRows.map((r) => r.revenue.length));
+  const wClicks = Math.max(...allRows.map((r) => r.clicks.length));
+  const wSales = Math.max(...allRows.map((r) => r.sales.length));
+  const wCr = Math.max(...allRows.map((r) => r.cr.length));
+
+  const formatRow = (r: {
+    month: string;
+    revenue: string;
+    clicks: string;
+    sales: string;
+    cr: string;
+  }) =>
+    `${r.month.padEnd(wMonth)} | ${r.revenue.padStart(wRev)} | ${r.clicks.padStart(
+      wClicks
+    )} | ${r.sales.padStart(wSales)} | ${r.cr.padStart(wCr)}`;
+
+  const divider = `${'-'.repeat(wMonth)}-+-${'-'.repeat(wRev)}-+-${'-'.repeat(
+    wClicks
+  )}-+-${'-'.repeat(wSales)}-+-${'-'.repeat(wCr)}`;
+
+  const idPart = pub.publisherId ? ` · ID ${pub.publisherId}` : '';
+  const joinPart =
+    pub.joiningMonth || pub.joinDate
+      ? ` · Joined ${pub.joiningMonth || pub.joinDate}`
+      : '';
+
+  const lines = [
+    `Sales & Performance Summary — ${pub.publisherName} (${pub.network} ${pub.region}${idPart}${joinPart}):`,
+    formatRow(allRows[0]),
+    divider,
+    ...rows.map(formatRow),
+  ];
+
+  if (rows.length > 0) {
+    lines.push(divider);
+    lines.push(formatRow(totalRow));
+  }
+
+  return lines.join('\n');
+}
+
+export function buildPerformanceTableHtml(pub: PublisherInsight): string {
+  const cur = pub.currency || '$';
+  const escapeHtml = (s: string) =>
+    s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const overallCr =
+    pub.totalClicks > 0
+      ? (pub.totalTransactions / pub.totalClicks) * 100
+      : pub.conversionRate;
+
+  const idPart = pub.publisherId ? ` · ID ${pub.publisherId}` : '';
+  const joinPart =
+    pub.joiningMonth || pub.joinDate
+      ? ` · Joined ${pub.joiningMonth || pub.joinDate}`
+      : '';
+
+  const bodyRows = pub.history
+    .map(
+      (h) => `<tr>
+      <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:left;">${escapeHtml(h.monthLabel)}</td>
+      <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;font-family:monospace;">${escapeHtml(formatCurrency(h.revenue, cur))}</td>
+      <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;font-family:monospace;">${escapeHtml(formatInt(h.clicks))}</td>
+      <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;font-family:monospace;">${escapeHtml(formatInt(h.transactions))}</td>
+      <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;font-family:monospace;">${h.conversionRate.toFixed(2)}%</td>
+    </tr>`
+    )
+    .join('');
+
+  return `<p style="margin:12px 0 6px;font-weight:600;color:#0f172a;">Sales &amp; Performance Summary — ${escapeHtml(
+    pub.publisherName
+  )} (${escapeHtml(pub.network)} ${escapeHtml(pub.region)}${escapeHtml(idPart)}${escapeHtml(joinPart)})</p>
+<table style="border-collapse:collapse;font-family:Arial,sans-serif;font-size:13px;color:#0f172a;margin-bottom:12px;">
+  <thead>
+    <tr style="background:#f1f5f9;">
+      <th style="padding:7px 10px;border:1px solid #cbd5e1;text-align:left;">Month</th>
+      <th style="padding:7px 10px;border:1px solid #cbd5e1;text-align:right;">Revenue</th>
+      <th style="padding:7px 10px;border:1px solid #cbd5e1;text-align:right;">Clicks</th>
+      <th style="padding:7px 10px;border:1px solid #cbd5e1;text-align:right;">Sales</th>
+      <th style="padding:7px 10px;border:1px solid #cbd5e1;text-align:right;">CR %</th>
+    </tr>
+  </thead>
+  <tbody>
+    ${bodyRows}
+    <tr style="background:#f8fafc;font-weight:700;">
+      <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:left;">Total</td>
+      <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;font-family:monospace;">${escapeHtml(formatCurrency(pub.totalRevenue, cur))}</td>
+      <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;font-family:monospace;">${escapeHtml(formatInt(pub.totalClicks))}</td>
+      <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;font-family:monospace;">${escapeHtml(formatInt(pub.totalTransactions))}</td>
+      <td style="padding:6px 10px;border:1px solid #cbd5e1;text-align:right;font-family:monospace;">${overallCr.toFixed(2)}%</td>
+    </tr>
+  </tbody>
+</table>`;
+}
+
 export function buildOutreachTemplate(
   pub: PublisherInsight,
   options?: {
     promoCode?: string;
     commissionBump?: string;
     senderName?: string;
+    includePerformanceTable?: boolean;
   }
 ): { subject: string; body: string } {
   const cur = pub.currency || '$';
   const sender = options?.senderName?.trim() || 'Affiliate Partnerships Team';
+  const includeTable = options?.includePerformanceTable !== false;
+  const tableBlock =
+    includeTable && pub.history.length > 0
+      ? `\n\n${buildPerformanceTableText(pub)}`
+      : '';
+
   const promoLine = options?.promoCode?.trim()
     ? `We can set you up with an exclusive code (${options.promoCode.trim()}) for your audience.`
     : 'We can set up an exclusive promo code or custom landing page for your audience.';
@@ -555,7 +697,7 @@ I was reviewing our ${pub.network} (${pub.region}) affiliate program for ${pub.l
         cur
       )} ${refMonth} vs ${formatCurrency(pub.latestRevenue, cur)} in ${
         pub.latestMonthLabel
-      }).
+      }).${tableBlock}
 
 I wanted to check in and make sure nothing broke on your tracking links or promo codes, and see if we can help get performance back up. ${promoLine}
 
@@ -583,7 +725,7 @@ Thank you for sending strong traffic to our ${pub.network} (${
 
 We noticed those clicks didn't convert into sales as expected (${
         pub.latestTransactions
-      } recorded sales), which usually means either an expired offer is still live, a tracking parameter needs checking, or the landing page doesn't match what your visitors expect.
+      } recorded sales), which usually means either an expired offer is still live, a tracking parameter needs checking, or the landing page doesn't match what your visitors expect.${tableBlock}
 
 Let's fix that together so your traffic earns properly:
 1. Double-check that your affiliate link & deeplinks are pointing to our highest-converting page.
@@ -607,7 +749,7 @@ I noticed your steady progress on our ${pub.network} (${
       }) affiliate program—reaching ${formatCurrency(
         pub.latestRevenue,
         cur
-      )} in ${pub.latestMonthLabel}.
+      )} in ${pub.latestMonthLabel}.${tableBlock}
 
 We love working with growing partners and would love to help you scale from hundreds to thousands in monthly sales. ${promoLine}
 
@@ -628,7 +770,7 @@ Thank you for your continued partnership on our ${pub.network} (${
       pub.region
     }) affiliate program (${formatCurrency(pub.latestRevenue, cur)} in ${
       pub.latestMonthLabel
-    }).
+    }).${tableBlock}
 
 We have updated offers and creatives available this month. ${promoLine}
 

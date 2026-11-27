@@ -14,12 +14,20 @@ import {
 } from '../types/affiliate';
 import {
   buildOutreachTemplate,
+  buildPerformanceTableHtml,
+  buildPerformanceTableText,
   formatCurrency,
   formatInt,
 } from '../utils/analyzer';
+import {
+  buildSafeMailtoUrl,
+  buildThreeMonthOutreachTemplate,
+  ThreeMonthStatus,
+} from '../utils/threeMonthAnalysis';
 
 interface OutreachDrawerProps {
   publisher: PublisherInsight | null;
+  threeMonthStatus?: ThreeMonthStatus | null;
   outreachRecord?: OutreachRecord;
   customEmail?: string;
   onSaveEmail: (uid: string, email: string) => void;
@@ -33,6 +41,7 @@ interface OutreachDrawerProps {
 
 export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
   publisher,
+  threeMonthStatus,
   outreachRecord,
   customEmail,
   onSaveEmail,
@@ -52,7 +61,9 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
   );
   const [followUpDate, setFollowUpDate] = useState('');
   const [status, setStatus] = useState<OutreachStatus>('sent');
+  const [includeTable, setIncludeTable] = useState<boolean>(true);
   const [copied, setCopied] = useState(false);
+  const [copiedHtml, setCopiedHtml] = useState(false);
 
   useEffect(() => {
     if (!publisher) return;
@@ -66,26 +77,43 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
     );
     setFollowUpDate(outreachRecord?.followUpDate || '');
     setStatus(outreachRecord?.status || 'sent');
-    const draft = buildOutreachTemplate(publisher, {
-      promoCode,
-      commissionBump,
-      senderName,
-    });
+    const draft = threeMonthStatus
+      ? buildThreeMonthOutreachTemplate(publisher, threeMonthStatus, {
+          promoCode,
+          commissionBump,
+          senderName,
+          includePerformanceTable: includeTable,
+        })
+      : buildOutreachTemplate(publisher, {
+          promoCode,
+          commissionBump,
+          senderName,
+          includePerformanceTable: includeTable,
+        });
     setSubject(draft.subject);
     setBody(draft.body);
-  }, [publisher, customEmail, outreachRecord]);
+  }, [publisher, threeMonthStatus, customEmail, outreachRecord]);
 
   const regenerateDraft = (
     nextSender: string,
     nextPromo: string,
-    nextBump: string
+    nextBump: string,
+    nextIncludeTable = includeTable
   ) => {
     if (!publisher) return;
-    const draft = buildOutreachTemplate(publisher, {
-      senderName: nextSender,
-      promoCode: nextPromo,
-      commissionBump: nextBump,
-    });
+    const draft = threeMonthStatus
+      ? buildThreeMonthOutreachTemplate(publisher, threeMonthStatus, {
+          senderName: nextSender,
+          promoCode: nextPromo,
+          commissionBump: nextBump,
+          includePerformanceTable: nextIncludeTable,
+        })
+      : buildOutreachTemplate(publisher, {
+          senderName: nextSender,
+          promoCode: nextPromo,
+          commissionBump: nextBump,
+          includePerformanceTable: nextIncludeTable,
+        });
     setSubject(draft.subject);
     setBody(draft.body);
   };
@@ -99,13 +127,75 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleCopyRichBody = async () => {
+    const escapeHtml = (s: string) =>
+      s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const textTable = buildPerformanceTableText(publisher);
+    const htmlTable = buildPerformanceTableHtml(publisher);
+
+    let htmlBody = '';
+    if (body.includes(textTable)) {
+      const [before, after] = body.split(textTable);
+      const toParas = (chunk: string) =>
+        chunk
+          .trim()
+          .split(/\n{2,}/)
+          .filter(Boolean)
+          .map(
+            (p) =>
+              `<p style="margin:0 0 10px;line-height:1.5;font-family:Arial,sans-serif;font-size:13px;color:#0f172a;">${escapeHtml(
+                p
+              ).replace(/\n/g, '<br/>')}</p>`
+          )
+          .join('');
+      htmlBody = `${toParas(before)}${htmlTable}${toParas(after)}`;
+    } else {
+      const paras = body
+        .split(/\n{2,}/)
+        .filter(Boolean)
+        .map(
+          (p) =>
+            `<p style="margin:0 0 10px;line-height:1.5;font-family:Arial,sans-serif;font-size:13px;color:#0f172a;">${escapeHtml(
+              p
+            ).replace(/\n/g, '<br/>')}</p>`
+        )
+        .join('');
+      htmlBody = includeTable && publisher.history.length > 0 ? `${paras}${htmlTable}` : paras;
+    }
+
+    try {
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard.write) {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/html': new Blob([htmlBody], { type: 'text/html' }),
+            'text/plain': new Blob([body], { type: 'text/plain' }),
+          }),
+        ]);
+      } else {
+        await navigator.clipboard.writeText(body);
+      }
+    } catch {
+      await navigator.clipboard.writeText(body);
+    }
+    setCopiedHtml(true);
+    setTimeout(() => setCopiedHtml(false), 2500);
+  };
+
   const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
     recipientEmail
   )}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 
-  const mailtoUrl = `mailto:${encodeURIComponent(
-    recipientEmail
-  )}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  const { url: mailtoUrl } = buildSafeMailtoUrl(
+    recipientEmail,
+    subject,
+    body,
+    publisher
+  );
 
   const maxRev = Math.max(1, ...publisher.history.map((h) => h.revenue));
 
@@ -231,9 +321,24 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
 
           {/* Email Composer */}
           <div className="space-y-3 pt-2 border-t border-slate-200">
-            <h3 className="text-sm font-semibold text-slate-900">
-              Outreach Email Draft
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">
+                Outreach Email Draft
+              </h3>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeTable}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setIncludeTable(checked);
+                    regenerateDraft(senderName, promoCode, commissionBump, checked);
+                  }}
+                  className="rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer"
+                />
+                Include Monthly Sales &amp; Performance Table
+              </label>
+            </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <label className="space-y-1">
@@ -312,10 +417,10 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
               <label className="block space-y-1">
                 <span className="text-slate-600 block">Message</span>
                 <textarea
-                  rows={10}
+                  rows={14}
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
-                  className="w-full p-3 bg-white border border-slate-200 rounded-lg text-xs leading-relaxed text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-full p-3 bg-white border border-slate-200 rounded-lg font-mono text-[12px] leading-relaxed text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </label>
             </div>
@@ -323,8 +428,26 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="button"
+                onClick={handleCopyRichBody}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                {copiedHtml ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    Copied Rich Table!
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    Copy Body (HTML Table)
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={handleCopy}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
               >
                 {copied ? (
                   <>
@@ -343,7 +466,7 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
                 href={gmailUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
               >
                 Open in Gmail
                 <ExternalLink className="w-3.5 h-3.5" />
@@ -351,7 +474,7 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
 
               <a
                 href={mailtoUrl}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap"
               >
                 <Mail className="w-3.5 h-3.5" />
                 Mail App

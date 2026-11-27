@@ -10,6 +10,7 @@ import { OutreachLogView } from './components/OutreachLogView';
 import { OverviewView } from './components/OverviewView';
 import { PublisherDetailView } from './components/PublisherDetailView';
 import { SheetsManagerView } from './components/SheetsManagerView';
+import { ThreeMonthPulseView } from './components/ThreeMonthPulseView';
 import { TopBar, ActiveTab } from './components/TopBar';
 import { TopRegionsView } from './components/TopRegionsView';
 import { DEFAULT_FX_RATES, UsdSummaryView } from './components/UsdSummaryView';
@@ -36,6 +37,7 @@ import {
 } from './types/affiliate';
 import { analyzePublishers, DEFAULT_THRESHOLDS } from './utils/analyzer';
 import { buildNewJoinedPublishers } from './utils/newPublishers';
+import { ThreeMonthStatus } from './utils/threeMonthAnalysis';
 
 const STORAGE_SHEETS_KEY = 'affiliatepulse_sheets_v1';
 const STORAGE_THRESHOLDS_KEY = 'affiliatepulse_thresholds_v1';
@@ -179,6 +181,8 @@ export default function App() {
   const [isAddSheetOpen, setIsAddSheetOpen] = useState(false);
   const [activeOutreachPub, setActiveOutreachPub] =
     useState<PublisherInsight | null>(null);
+  const [activeOutreach3MStatus, setActiveOutreach3MStatus] =
+    useState<ThreeMonthStatus | null>(null);
   const [inspectedPublisherUid, setInspectedPublisherUid] = useState<
     string | null
   >(null);
@@ -937,6 +941,25 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'pulse3m' && (
+          <ThreeMonthPulseView
+            sheets={filteredSheets}
+            insights={allInsights}
+            customEmails={customEmails}
+            outreachMap={outreachMap}
+            globalSearchQuery={searchQuery}
+            selectedMediaType={selectedMediaType}
+            selectedTier={selectedTier}
+            onInspectPublisher={handleInspectPublisher}
+            onOpenOutreach={(pub, st) => {
+              setActiveOutreach3MStatus(st);
+              setActiveOutreachPub(pub);
+            }}
+            onSaveEmail={handleSaveEmail}
+            onSaveOutreachBatch={handleMarkContactedBatch}
+          />
+        )}
+
         {activeTab === 'sheets' && (
           <SheetsManagerView
             sheets={sheets}
@@ -973,6 +996,7 @@ export default function App() {
 
       <OutreachDrawer
         publisher={activeOutreachPub}
+        threeMonthStatus={activeOutreach3MStatus}
         outreachRecord={
           activeOutreachPub ? outreachMap[activeOutreachPub.uid] : undefined
         }
@@ -982,7 +1006,10 @@ export default function App() {
         onSaveEmail={handleSaveEmail}
         onMarkContacted={handleMarkContacted}
         onInspectPublisher={handleInspectPublisher}
-        onClose={() => setActiveOutreachPub(null)}
+        onClose={() => {
+          setActiveOutreachPub(null);
+          setActiveOutreach3MStatus(null);
+        }}
       />
     </div>
   );

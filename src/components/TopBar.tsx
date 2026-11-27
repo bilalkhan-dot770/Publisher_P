@@ -9,6 +9,7 @@ export type ActiveTab =
   | 'queue'
   | 'trends'
   | 'outreach'
+  | 'pulse3m'
   | 'sheets'
   | 'publisher';
 
@@ -44,6 +45,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     { id: 'queue', label: 'Action Queue' },
     { id: 'trends', label: 'Monthly Trends' },
     { id: 'outreach', label: 'Email Log' },
+    { id: 'pulse3m', label: '3M Pulse' },
     { id: 'sheets', label: 'Connected Sheets' },
   ];
 
