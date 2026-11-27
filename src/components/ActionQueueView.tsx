@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   ArrowUpDown,
   CheckCircle2,
   Download,
@@ -56,6 +58,93 @@ type SortField =
   | 'avgPriorRevenue'
   | 'joiningMonthKey';
 
+type JoinedSortField =
+  | 'joinDate'
+  | 'joiningMonthRevenue'
+  | 'totalRevenue'
+  | 'totalClicks';
+
+const MONTH_NAME_MAP: Record<string, number> = {
+  jan: 0,
+  january: 0,
+  feb: 1,
+  february: 1,
+  mar: 2,
+  march: 2,
+  apr: 3,
+  april: 3,
+  may: 4,
+  jun: 5,
+  june: 5,
+  jul: 6,
+  july: 6,
+  aug: 7,
+  august: 7,
+  sep: 8,
+  sept: 8,
+  september: 8,
+  oct: 9,
+  october: 9,
+  nov: 10,
+  november: 10,
+  dec: 11,
+  december: 11,
+};
+
+function getJoinDateTimestamp(
+  joinDate?: string,
+  joiningMonthKey?: string
+): number {
+  const raw = (joinDate || '').trim();
+  if (raw) {
+    // YYYY-MM-DD or YYYY/MM/DD
+    const isoMatch = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+    if (isoMatch) {
+      return Date.UTC(
+        Number(isoMatch[1]),
+        Number(isoMatch[2]) - 1,
+        Number(isoMatch[3])
+      );
+    }
+    // DD-MMM-YYYY or DD MMM YYYY (e.g. 06-Nov-2026)
+    const dmyText = raw.match(/^(\d{1,2})[\s/-]+([A-Za-z]+)[\s,/-]+(\d{4})$/);
+    if (dmyText) {
+      const mIdx = MONTH_NAME_MAP[dmyText[2].toLowerCase()];
+      if (mIdx !== undefined) {
+        return Date.UTC(Number(dmyText[3]), mIdx, Number(dmyText[1]));
+      }
+    }
+    // MMM DD, YYYY (e.g. Nov 06, 2026)
+    const mdyText = raw.match(/^([A-Za-z]+)[\s-]+(\d{1,2})[\s,/-]+(\d{4})$/);
+    if (mdyText) {
+      const mIdx = MONTH_NAME_MAP[mdyText[1].toLowerCase()];
+      if (mIdx !== undefined) {
+        return Date.UTC(Number(mdyText[3]), mIdx, Number(mdyText[2]));
+      }
+    }
+    // MMM YYYY (e.g. Nov 2026)
+    const myText = raw.match(/^([A-Za-z]+)[\s-]+(\d{4})$/);
+    if (myText) {
+      const mIdx = MONTH_NAME_MAP[myText[1].toLowerCase()];
+      if (mIdx !== undefined) {
+        return Date.UTC(Number(myText[2]), mIdx, 1);
+      }
+    }
+    const parsed = Date.parse(raw);
+    if (!Number.isNaN(parsed)) {
+      return parsed;
+    }
+  }
+
+  if (joiningMonthKey) {
+    const km = joiningMonthKey.match(/^(\d{4})-(\d{2})$/);
+    if (km) {
+      return Date.UTC(Number(km[1]), Number(km[2]) - 1, 1);
+    }
+  }
+  return 0;
+}
+
 export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
   insights,
   allNetworkInsights,
@@ -77,6 +166,12 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
   const [showThresholds, setShowThresholds] = useState(false);
   const [isExcelModalOpen, setIsExcelModalOpen] = useState(false);
   const [selectedJoinMonth, setSelectedJoinMonth] = useState<string>('all');
+  const [selectedJoinRegion, setSelectedJoinRegion] = useState<string>('all');
+  const [showAllJoinMonths, setShowAllJoinMonths] = useState(false);
+  const [joinedVisibleCount, setJoinedVisibleCount] = useState(200);
+  const [joinedSortField, setJoinedSortField] =
+    useState<JoinedSortField | null>(null);
+  const [joinedSortDir, setJoinedSortDir] = useState<'desc' | 'asc'>('desc');
   const [sortField, setSortField] = useState<SortField>('latestRevenue');
   const [sortDesc, setSortDesc] = useState(true);
   const [userSortedManually, setUserSortedManually] = useState(false);
@@ -118,25 +213,168 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
     return 'all';
   }, [selectedJoinMonth, joinedPublishersData]);
 
+  // Target month for "New Stores by Region" box: selected month, or automatically the latest month in data
+  const regionBreakdownMonth = useMemo(() => {
+    if (!joinedPublishersData || joinedPublishersData.byMonth.length === 0) {
+      return null;
+    }
+    if (effectiveJoinMonth !== 'all') {
+      return (
+        joinedPublishersData.byMonth.find(
+          (g) => g.monthKey === effectiveJoinMonth
+        ) || joinedPublishersData.byMonth[0]
+      );
+    }
+    return joinedPublishersData.byMonth[0];
+  }, [joinedPublishersData, effectiveJoinMonth]);
+
+  const isRegionShowingLatest = Boolean(
+    regionBreakdownMonth &&
+      joinedPublishersData?.byMonth[0] &&
+      regionBreakdownMonth.monthKey === joinedPublishersData.byMonth[0].monthKey
+  );
+
+  const regionBreakdownStats = useMemo(() => {
+    if (!regionBreakdownMonth) return [];
+    const byRegion = new Map<
+      string,
+      {
+        region: string;
+        count: number;
+        withEmail: number;
+        networks: Map<string, number>;
+      }
+    >();
+
+    for (const p of regionBreakdownMonth.publishers) {
+      if (onlyWithEmail && !(customEmails[p.uid] || p.email)) continue;
+      if (hideContacted && outreachMap[p.uid]) continue;
+      const reg = (p.region || 'Other').trim();
+      const entry = byRegion.get(reg) || {
+        region: reg,
+        count: 0,
+        withEmail: 0,
+        networks: new Map<string, number>(),
+      };
+      entry.count += 1;
+      if (customEmails[p.uid] || p.email) {
+        entry.withEmail += 1;
+      }
+      const net = (p.network || 'Other').trim();
+      entry.networks.set(net, (entry.networks.get(net) || 0) + 1);
+      byRegion.set(reg, entry);
+    }
+
+    const total = Array.from(byRegion.values()).reduce(
+      (s, r) => s + r.count,
+      0
+    );
+
+    return Array.from(byRegion.values())
+      .map((r) => ({
+        region: r.region,
+        count: r.count,
+        withEmail: r.withEmail,
+        sharePct: total > 0 ? (r.count / total) * 100 : 0,
+        networkSummary: Array.from(r.networks.entries())
+          .sort((a, b) => b[1] - a[1])
+          .map(([net, c]) => `${net} (${c})`)
+          .join(' · '),
+      }))
+      .sort((a, b) => b.count - a.count || a.region.localeCompare(b.region));
+  }, [
+    regionBreakdownMonth,
+    onlyWithEmail,
+    hideContacted,
+    customEmails,
+    outreachMap,
+  ]);
+
+  const effectiveJoinRegion = useMemo(() => {
+    if (
+      selectedJoinRegion !== 'all' &&
+      regionBreakdownStats.some((r) => r.region === selectedJoinRegion)
+    ) {
+      return selectedJoinRegion;
+    }
+    return 'all';
+  }, [selectedJoinRegion, regionBreakdownStats]);
+
+  const toggleJoinedSort = (field: JoinedSortField) => {
+    if (joinedSortField !== field) {
+      setJoinedSortField(field);
+      setJoinedSortDir('desc');
+    } else if (joinedSortDir === 'desc') {
+      setJoinedSortDir('asc');
+    } else {
+      setJoinedSortField(null);
+    }
+  };
+
+  const renderJoinedSortIcon = (field: JoinedSortField) => {
+    if (joinedSortField !== field) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-400" />;
+    }
+    return joinedSortDir === 'desc' ? (
+      <ArrowDown className="w-3 h-3 text-blue-700" />
+    ) : (
+      <ArrowUp className="w-3 h-3 text-blue-700" />
+    );
+  };
+
   const filteredJoined = useMemo(() => {
     if (!joinedPublishersData) return [];
     let list = joinedPublishersData.allJoined;
     if (effectiveJoinMonth !== 'all') {
       list = list.filter((p) => p.joiningMonthKey === effectiveJoinMonth);
     }
+    if (effectiveJoinRegion !== 'all') {
+      list = list.filter(
+        (p) => (p.region || 'Other').trim() === effectiveJoinRegion
+      );
+    }
     if (onlyWithEmail) {
-      list = list.filter((p) => Boolean(p.email));
+      list = list.filter((p) => Boolean(customEmails[p.uid] || p.email));
     }
     if (hideContacted) {
       list = list.filter((p) => !outreachMap[p.uid]);
     }
-    return list;
+    if (!joinedSortField) {
+      return list;
+    }
+
+    const mult = joinedSortDir === 'desc' ? -1 : 1;
+    return [...list].sort((a, b) => {
+      let va = 0;
+      let vb = 0;
+      if (joinedSortField === 'joinDate') {
+        va = getJoinDateTimestamp(a.joinDate, a.joiningMonthKey);
+        vb = getJoinDateTimestamp(b.joinDate, b.joiningMonthKey);
+      } else if (joinedSortField === 'joiningMonthRevenue') {
+        va = a.joiningMonthRevenue;
+        vb = b.joiningMonthRevenue;
+      } else if (joinedSortField === 'totalRevenue') {
+        va = a.totalRevenue;
+        vb = b.totalRevenue;
+      } else if (joinedSortField === 'totalClicks') {
+        va = a.totalClicks;
+        vb = b.totalClicks;
+      }
+      if (va !== vb) {
+        return (va - vb) * mult;
+      }
+      return a.publisherName.localeCompare(b.publisherName);
+    });
   }, [
     joinedPublishersData,
     effectiveJoinMonth,
+    effectiveJoinRegion,
     onlyWithEmail,
     hideContacted,
+    customEmails,
     outreachMap,
+    joinedSortField,
+    joinedSortDir,
   ]);
 
   const filtered = useMemo(() => {
@@ -587,6 +825,7 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       {/* High-Density Publishers Table or New Publishers Joined Roster */}
       {activeSegment === 'new' && joinedPublishersData ? (
         <div className="space-y-4">
+          {/* Compact Month Filter Box */}
           <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
@@ -598,16 +837,43 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                   month — even partners with $0 sales yet
                 </p>
               </div>
-              <span className="text-xs font-mono tabular-nums text-slate-700 font-medium">
-                {formatInt(filteredJoined.length)} publisher(s) shown
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {joinedPublishersData.byMonth.length > 6 && (
+                  <select
+                    aria-label="Jump to any joining month"
+                    value={effectiveJoinMonth}
+                    onChange={(e) => {
+                      setSelectedJoinMonth(e.target.value);
+                      setSelectedJoinRegion('all');
+                      setJoinedVisibleCount(200);
+                    }}
+                    className="h-8 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 cursor-pointer font-medium"
+                  >
+                    <option value="all">
+                      All Months ({formatInt(joinedPublishersData.allJoined.length)})
+                    </option>
+                    {joinedPublishersData.byMonth.map((grp) => (
+                      <option key={grp.monthKey} value={grp.monthKey}>
+                        {grp.monthLabel} ({formatInt(grp.count)})
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <span className="text-xs font-mono tabular-nums text-slate-700 font-medium">
+                  {formatInt(filteredJoined.length)} publisher(s) shown
+                </span>
+              </div>
             </div>
 
             {joinedPublishersData.byMonth.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setSelectedJoinMonth('all')}
+                  onClick={() => {
+                    setSelectedJoinMonth('all');
+                    setSelectedJoinRegion('all');
+                    setJoinedVisibleCount(200);
+                  }}
                   className={`px-2.5 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer ${
                     effectiveJoinMonth === 'all'
                       ? 'bg-blue-700 text-white border-blue-700 font-medium'
@@ -616,11 +882,18 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                 >
                   All Months ({formatInt(joinedPublishersData.allJoined.length)})
                 </button>
-                {joinedPublishersData.byMonth.map((grp) => (
+                {(showAllJoinMonths
+                  ? joinedPublishersData.byMonth
+                  : joinedPublishersData.byMonth.slice(0, 6)
+                ).map((grp) => (
                   <button
                     key={grp.monthKey}
                     type="button"
-                    onClick={() => setSelectedJoinMonth(grp.monthKey)}
+                    onClick={() => {
+                      setSelectedJoinMonth(grp.monthKey);
+                      setSelectedJoinRegion('all');
+                      setJoinedVisibleCount(200);
+                    }}
                     className={`px-2.5 py-1.5 text-xs rounded-lg border transition-colors cursor-pointer font-mono tabular-nums ${
                       effectiveJoinMonth === grp.monthKey
                         ? 'bg-blue-700 text-white border-blue-700 font-medium'
@@ -630,9 +903,121 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                     {grp.monthLabel} ({formatInt(grp.count)})
                   </button>
                 ))}
+                {joinedPublishersData.byMonth.length > 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllJoinMonths(!showAllJoinMonths)}
+                    className="px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer"
+                  >
+                    {showAllJoinMonths
+                      ? 'Show Less'
+                      : `+${joinedPublishersData.byMonth.length - 6} Older Months`}
+                  </button>
+                )}
               </div>
             )}
           </div>
+
+          {/* NEW BOX: Latest / Active Month New Stores by Region (auto-updates monthly) */}
+          {regionBreakdownMonth && regionBreakdownStats.length > 0 && (
+            <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      {regionBreakdownMonth.monthLabel} · New Stores by Region
+                    </h3>
+                    <span className="text-[11px] font-medium text-blue-700">
+                      {isRegionShowingLatest
+                        ? 'Latest Month · Auto-updates every month'
+                        : 'Selected Month'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Click any region card below to view only that region&apos;s
+                    new stores for {regionBreakdownMonth.monthLabel}.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="font-mono tabular-nums text-slate-700 font-medium">
+                    {formatInt(
+                      regionBreakdownStats.reduce((s, r) => s + r.count, 0)
+                    )}{' '}
+                    new stores · {regionBreakdownStats.length} region
+                    {regionBreakdownStats.length === 1 ? '' : 's'}
+                  </span>
+                  {effectiveJoinRegion !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedJoinRegion('all');
+                        setJoinedVisibleCount(200);
+                      }}
+                      className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                    >
+                      All Regions
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                {regionBreakdownStats.map((reg) => {
+                  const active =
+                    effectiveJoinRegion === reg.region &&
+                    effectiveJoinMonth === regionBreakdownMonth.monthKey;
+                  return (
+                    <button
+                      key={reg.region}
+                      type="button"
+                      onClick={() => {
+                        if (active) {
+                          setSelectedJoinRegion('all');
+                        } else {
+                          setSelectedJoinMonth(regionBreakdownMonth.monthKey);
+                          setSelectedJoinRegion(reg.region);
+                        }
+                        setJoinedVisibleCount(200);
+                      }}
+                      className={`text-left p-3 rounded-lg border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-blue-50 border-blue-600 ring-1 ring-blue-600'
+                          : 'bg-slate-50 border-slate-200 hover:bg-white hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800">
+                          {reg.region}
+                        </span>
+                        <span className="text-lg font-semibold text-slate-900 font-mono tabular-nums">
+                          {formatInt(reg.count)}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full bg-slate-200 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${
+                            active ? 'bg-blue-700' : 'bg-blue-600'
+                          }`}
+                          style={{
+                            width: `${Math.max(6, Math.round(reg.sharePct))}%`,
+                          }}
+                        />
+                      </div>
+                      <div
+                        className="mt-1.5 text-[11px] text-slate-500 truncate"
+                        title={reg.networkSummary}
+                      >
+                        {reg.networkSummary}
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono tabular-nums">
+                        {reg.sharePct.toFixed(0)}% · {reg.withEmail} email
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="overflow-x-auto">
@@ -642,11 +1027,67 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                     <th className="py-2.5 px-4">Publisher Name</th>
                     <th className="py-2.5 px-3">Publisher ID</th>
                     <th className="py-2.5 px-3">Network &amp; Region</th>
-                    <th className="py-2.5 px-3">Date of Joining</th>
-                    <th className="py-2.5 px-3">Joining Month</th>
-                    <th className="py-2.5 px-3 text-right">Joining Mo Sales</th>
-                    <th className="py-2.5 px-3 text-right">Total Sales</th>
-                    <th className="py-2.5 px-3 text-right">Clicks</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleJoinedSort('joinDate')}
+                        title="Click to cycle: Newest → Oldest → Default"
+                        className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                          joinedSortField === 'joinDate' ? 'text-blue-700' : ''
+                        }`}
+                      >
+                        Date of Joining
+                        {renderJoinedSortIcon('joinDate')}
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">
+                      Joining Month
+                    </th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleJoinedSort('joiningMonthRevenue')}
+                        title="Click to cycle: Highest → Lowest → Default"
+                        className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                          joinedSortField === 'joiningMonthRevenue'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Joining Mo Sales
+                        {renderJoinedSortIcon('joiningMonthRevenue')}
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleJoinedSort('totalRevenue')}
+                        title="Click to cycle: Highest → Lowest → Default"
+                        className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                          joinedSortField === 'totalRevenue'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Total Sales
+                        {renderJoinedSortIcon('totalRevenue')}
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleJoinedSort('totalClicks')}
+                        title="Click to cycle: Highest → Lowest → Default"
+                        className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                          joinedSortField === 'totalClicks'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Clicks
+                        {renderJoinedSortIcon('totalClicks')}
+                      </button>
+                    </th>
                     <th className="py-2.5 px-4 text-right">Action</th>
                   </tr>
                 </thead>
@@ -664,8 +1105,9 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                       </td>
                     </tr>
                   ) : (
-                    filteredJoined.slice(0, 300).map((pub) => {
+                    filteredJoined.slice(0, joinedVisibleCount).map((pub) => {
                       const contacted = outreachMap[pub.uid];
+                      const resolvedEmail = customEmails[pub.uid] || pub.email;
                       return (
                         <tr
                           key={pub.uid}
@@ -686,9 +1128,9 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                                 {pub.publisherName}
                               </span>
                             )}
-                            {(pub.mediaType || pub.country || pub.email) && (
+                            {(pub.mediaType || pub.country || resolvedEmail) && (
                               <div className="text-[11px] text-slate-500 truncate">
-                                {[pub.mediaType, pub.country, pub.email]
+                                {[pub.mediaType, pub.country, resolvedEmail]
                                   .filter(Boolean)
                                   .join(' · ')}
                               </div>
@@ -727,33 +1169,79 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                           </td>
 
                           <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                            {pub.insight ? (
-                              <div className="inline-flex items-center gap-2">
-                                {contacted && (
-                                  <span
-                                    title={`Contacted on ${new Date(
-                                      contacted.contactedAt
-                                    ).toLocaleDateString()}`}
-                                    className="text-emerald-700 inline-flex items-center gap-1 text-[11px]"
+                            {(() => {
+                              const outreachTarget: PublisherInsight =
+                                pub.insight || {
+                                  uid: pub.uid,
+                                  sheetId: pub.sheetId,
+                                  sheetName: pub.sheetName,
+                                  network: pub.network,
+                                  region: pub.region,
+                                  currency: pub.currency,
+                                  publisherKey: pub.publisherName
+                                    .toLowerCase()
+                                    .replace(/\s+/g, ' ')
+                                    .trim(),
+                                  publisherName: pub.publisherName,
+                                  publisherId: pub.publisherId,
+                                  email: resolvedEmail,
+                                  country: pub.country,
+                                  mediaType: pub.mediaType,
+                                  joinDate: pub.joinDate,
+                                  joiningMonth: pub.joiningMonthLabel,
+                                  joiningMonthKey: pub.joiningMonthKey,
+                                  segment: 'new',
+                                  secondaryFlags: [],
+                                  reasonSummary: `Newly joined in ${pub.joiningMonthLabel}`,
+                                  recommendedAction:
+                                    'Send welcome activation email with starter offer & tracking links',
+                                  history: [],
+                                  latestMonthKey: pub.joiningMonthKey,
+                                  latestMonthLabel: pub.joiningMonthLabel,
+                                  latestRevenue: pub.joiningMonthRevenue,
+                                  prevRevenue: 0,
+                                  peakRevenue: pub.totalRevenue,
+                                  peakMonthLabel: pub.joiningMonthLabel,
+                                  avgPriorRevenue: 0,
+                                  totalRevenue: pub.totalRevenue,
+                                  totalCommission: 0,
+                                  latestClicks: pub.joiningMonthClicks,
+                                  totalClicks: pub.totalClicks,
+                                  latestTransactions: 0,
+                                  totalTransactions: 0,
+                                  conversionRate: 0,
+                                  momChangePct: null,
+                                  dropFromPeakPct: null,
+                                  consecutiveZeroMonths:
+                                    pub.totalRevenue > 0 ? 0 : 1,
+                                  consecutiveGrowthMonths: 0,
+                                };
+                              return (
+                                <div className="inline-flex items-center gap-2">
+                                  {contacted && (
+                                    <span
+                                      title={`Contacted on ${new Date(
+                                        contacted.contactedAt
+                                      ).toLocaleDateString()}`}
+                                      className="text-emerald-700 inline-flex items-center gap-1 text-[11px]"
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      Sent
+                                    </span>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenOutreach(outreachTarget)
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors cursor-pointer"
                                   >
-                                    <CheckCircle2 className="w-3.5 h-3.5" />
-                                    Sent
-                                  </span>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => onOpenOutreach(pub.insight!)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors cursor-pointer"
-                                >
-                                  <Mail className="w-3.5 h-3.5" />
-                                  Email
-                                </button>
-                              </div>
-                            ) : (
-                              <span className="text-[11px] text-slate-400">
-                                Joined Only
-                              </span>
-                            )}
+                                    <Mail className="w-3.5 h-3.5" />
+                                    Email
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           </td>
                         </tr>
                       );
@@ -762,11 +1250,28 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                 </tbody>
               </table>
             </div>
-            {filteredJoined.length > 300 && (
-              <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 text-xs text-slate-500">
-                Showing top 300 of {filteredJoined.length} newly joined
-                publishers. Pick a specific month above or click Export CSV for
-                the complete list.
+            {filteredJoined.length > joinedVisibleCount && (
+              <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                <span className="font-mono tabular-nums">
+                  Showing {Math.min(joinedVisibleCount, filteredJoined.length)} of{' '}
+                  {formatInt(filteredJoined.length)} newly joined publishers
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setJoinedVisibleCount((c) => c + 200)}
+                    className="px-3 py-1.5 font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg cursor-pointer"
+                  >
+                    Show next 200
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setJoinedVisibleCount(filteredJoined.length)}
+                    className="px-3 py-1.5 font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                  >
+                    Show all ({formatInt(filteredJoined.length)})
+                  </button>
+                </div>
               </div>
             )}
           </div>

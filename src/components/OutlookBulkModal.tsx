@@ -15,14 +15,17 @@ import {
   buildPerformanceTableText,
 } from '../utils/analyzer';
 import {
-  buildSafeMailtoUrl,
+  buildSafeComposeUrl,
   buildThreeMonthOutreachTemplate,
+  OutlookLaunchMode,
   ThreeMonthPublisherRow,
 } from '../utils/threeMonthAnalysis';
 
 interface OutlookBulkModalProps {
   isOpen: boolean;
   rows: ThreeMonthPublisherRow[];
+  outlookMode: OutlookLaunchMode;
+  onChangeOutlookMode: (mode: OutlookLaunchMode) => void;
   onSaveEmail: (uid: string, email: string) => void;
   onSaveOutreachBatch: (records: Record<string, OutreachRecord>) => void;
   onClose: () => void;
@@ -119,6 +122,8 @@ const STATUS_TEXT: Record<ThreeMonthPublisherRow['status'], string> = {
 export const OutlookBulkModal: React.FC<OutlookBulkModalProps> = ({
   isOpen,
   rows,
+  outlookMode,
+  onChangeOutlookMode,
   onSaveEmail,
   onSaveOutreachBatch,
   onClose,
@@ -138,8 +143,10 @@ export const OutlookBulkModal: React.FC<OutlookBulkModalProps> = ({
     total: number;
   } | null>(null);
   const [loggedBanner, setLoggedBanner] = useState<string | null>(null);
+  const [showPopupTip, setShowPopupTip] = useState(false);
 
   const stopRequestedRef = useRef(false);
+  const skipAnchorClickSideEffectRef = useRef(false);
   const linkRefs = useRef<Record<string, HTMLAnchorElement | null>>({});
 
   useEffect(() => {
@@ -148,6 +155,7 @@ export const OutlookBulkModal: React.FC<OutlookBulkModalProps> = ({
       setIsLaunchingAll(false);
       setLaunchProgress(null);
       setLoggedBanner(null);
+      setShowPopupTip(false);
     }
   }, [isOpen]);
 
@@ -160,7 +168,8 @@ export const OutlookBulkModal: React.FC<OutlookBulkModalProps> = ({
         commissionBump,
         includePerformanceTable: includeTable,
       });
-      const safe = buildSafeMailtoUrl(
+      const safe = buildSafeComposeUrl(
+        outlookMode,
         email,
         draft.subject,
         draft.body,
@@ -172,11 +181,11 @@ export const OutlookBulkModal: React.FC<OutlookBulkModalProps> = ({
         hasValidEmail: email.includes('@'),
         subject: draft.subject,
         body: draft.body,
-        mailtoUrl: safe.url,
+        composeUrl: safe.url,
         wasTrimmed: safe.wasTrimmed,
       };
     });
-  }, [rows, senderName, promoCode, commissionBump, includeTable]);
+  }, [rows, outlookMode, senderName, promoCode, commissionBump, includeTable]);
 
   if (!isOpen) return null;
 
@@ -213,7 +222,36 @@ export const OutlookBulkModal: React.FC<OutlookBulkModalProps> = ({
 
   const handleLaunchAllOutlook = async () => {
     if (readyDrafts.length === 0) return;
+
+    // For Chrome Outlook Web tabs, trigger anchor clicks synchronously inside the user-click gesture
+    if (outlookMode !== 'mailto') {
+      skipAnchorClickSideEffectRef.current = true;
+      const openedNow: typeof readyDrafts = [];
+      const newlyLaunched = new Set(launchedUids);
+
+      for (const item of readyDrafts) {
+        const anchor = linkRefs.current[item.row.uid];
+        if (anchor) {
+          anchor.click();
+          openedNow.push(item);
+          newlyLaunched.add(item.row.uid);
+        }
+      }
+      skipAnchorClickSideEffectRef.current = false;
+      setLaunchedUids(newlyLaunched);
+
+      if (readyDrafts.length > 1) {
+        setShowPopupTip(true);
+      }
+      if (markInLogOnLaunch && openedNow.length > 0) {
+        recordInEmailLog(openedNow);
+      }
+      return;
+    }
+
+    // Desktop mailto: paced launch
     stopRequestedRef.current = false;
+    skipAnchorClickSideEffectRef.current = true;
     setIsLaunchingAll(true);
     setLaunchProgress({ done: 0, total: readyDrafts.length });
 
@@ -237,6 +275,7 @@ export const OutlookBulkModal: React.FC<OutlookBulkModalProps> = ({
       }
     }
 
+    skipAnchorClickSideEffectRef.current = false;
     setIsLaunchingAll(false);
     if (markInLogOnLaunch && openedNow.length > 0) {
       recordInEmailLog(openedNow);
@@ -245,6 +284,7 @@ export const OutlookBulkModal: React.FC<OutlookBulkModalProps> = ({
 
   const handleStopLaunch = () => {
     stopRequestedRef.current = true;
+    skipAnchorClickSideEffectRef.current = false;
     setIsLaunchingAll(false);
   };
 
@@ -279,6 +319,37 @@ export const OutlookBulkModal: React.FC<OutlookBulkModalProps> = ({
 
         {/* Shared Template Options */}
         <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-slate-200">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-slate-700">
+                Open Drafts In:
+              </span>
+              <select
+                aria-label="Choose where to open Outlook drafts"
+                value={outlookMode}
+                onChange={(e) =>
+                  onChangeOutlookMode(e.target.value as OutlookLaunchMode)
+                }
+                className="h-8 px-2.5 bg-white border border-slate-300 rounded-lg text-xs font-medium text-slate-900 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-600"
+              >
+                <option value="outlook_office">
+                  Outlook in Chrome — Work / 365 (outlook.office.com)
+                </option>
+                <option value="outlook_live">
+                  Outlook in Chrome — Personal / Hotmail (outlook.live.com)
+                </option>
+                <option value="mailto">
+                  Desktop Mail / Outlook App (mailto:)
+                </option>
+              </select>
+            </div>
+            <span className="text-[11px] text-slate-500">
+              {outlookMode === 'mailto'
+                ? 'Requires Outlook / Mail app installed on Windows'
+                : 'Opens directly in Chrome browser tabs — no app download needed'}
+            </span>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
             <label className="space-y-1">
               <span className="text-slate-600 block font-medium">
@@ -339,6 +410,19 @@ export const OutlookBulkModal: React.FC<OutlookBulkModalProps> = ({
               </label>
             </div>
           </div>
+
+          {showPopupTip && outlookMode !== 'mailto' && (
+            <div className="flex items-center gap-2 text-blue-900 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">
+              <AlertCircle className="w-4 h-4 text-blue-600 shrink-0" />
+              <span>
+                If Chrome opened only 1 tab, click the{' '}
+                <strong>Pop-ups blocked</strong> icon on the right side of
+                Chrome&apos;s address bar and choose{' '}
+                <strong>Always allow</strong> (then click again), or click{' '}
+                <strong>Open Outlook</strong> per row below.
+              </span>
+            </div>
+          )}
 
           {missingCount > 0 && (
             <div className="flex items-center gap-2 text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
@@ -431,12 +515,19 @@ export const OutlookBulkModal: React.FC<OutlookBulkModalProps> = ({
                       ref={(el) => {
                         linkRefs.current[item.row.uid] = el;
                       }}
-                      href={item.hasValidEmail ? item.mailtoUrl : undefined}
+                      href={item.hasValidEmail ? item.composeUrl : undefined}
+                      target={outlookMode === 'mailto' ? undefined : '_blank'}
+                      rel={
+                        outlookMode === 'mailto'
+                          ? undefined
+                          : 'noopener noreferrer'
+                      }
                       onClick={(e) => {
                         if (!item.hasValidEmail) {
                           e.preventDefault();
                           return;
                         }
+                        if (skipAnchorClickSideEffectRef.current) return;
                         setLaunchedUids((prev) => {
                           const next = new Set(prev);
                           next.add(item.row.uid);

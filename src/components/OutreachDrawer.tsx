@@ -20,8 +20,10 @@ import {
   formatInt,
 } from '../utils/analyzer';
 import {
+  buildSafeComposeUrl,
   buildSafeMailtoUrl,
   buildThreeMonthOutreachTemplate,
+  getSavedOutlookMode,
   ThreeMonthStatus,
 } from '../utils/threeMonthAnalysis';
 
@@ -189,6 +191,17 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
   const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(
     recipientEmail
   )}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+
+  const savedMode = getSavedOutlookMode();
+  const outlookWebMode =
+    savedMode === 'outlook_live' ? 'outlook_live' : 'outlook_office';
+  const { url: outlookWebUrl } = buildSafeComposeUrl(
+    outlookWebMode,
+    recipientEmail,
+    subject,
+    body,
+    publisher
+  );
 
   const { url: mailtoUrl } = buildSafeMailtoUrl(
     recipientEmail,
@@ -461,6 +474,16 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
                   </>
                 )}
               </button>
+
+              <a
+                href={outlookWebUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap"
+              >
+                Open in Outlook (Web)
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
 
               <a
                 href={gmailUrl}

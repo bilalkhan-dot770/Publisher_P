@@ -18,9 +18,12 @@ import {
 } from '../types/affiliate';
 import { formatCurrency, formatInt } from '../utils/analyzer';
 import {
-  buildSafeMailtoUrl,
+  buildSafeComposeUrl,
   buildThreeMonthOutreachTemplate,
   buildThreeMonthRows,
+  getSavedOutlookMode,
+  OutlookLaunchMode,
+  saveOutlookMode,
   ThreeMonthPublisherRow,
   ThreeMonthStatus,
 } from '../utils/threeMonthAnalysis';
@@ -31,6 +34,8 @@ interface ThreeMonthPulseViewProps {
   insights: PublisherInsight[];
   customEmails: Record<string, string>;
   outreachMap: Record<string, OutreachRecord>;
+  selectedSheetId: string;
+  onChangeSheetId: (sheetId: string) => void;
   globalSearchQuery?: string;
   selectedMediaType?: string;
   selectedTier?: string;
@@ -99,6 +104,8 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
   insights,
   customEmails,
   outreachMap,
+  selectedSheetId,
+  onChangeSheetId,
   globalSearchQuery = '',
   selectedMediaType = 'all',
   selectedTier = 'all',
@@ -108,7 +115,6 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
   onSaveOutreachBatch,
 }) => {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [sheetFilter, setSheetFilter] = useState<string>('all');
   const [localSearch, setLocalSearch] = useState<string>('');
   const [onlyWithEmail, setOnlyWithEmail] = useState<boolean>(false);
   const [sortField, setSortField] = useState<SortField>('total3M');
@@ -119,6 +125,14 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
     () => new Set()
   );
   const [isBulkModalOpen, setIsBulkModalOpen] = useState(false);
+  const [outlookMode, setOutlookMode] = useState<OutlookLaunchMode>(() =>
+    getSavedOutlookMode()
+  );
+
+  const handleChangeOutlookMode = (mode: OutlookLaunchMode) => {
+    setOutlookMode(mode);
+    saveOutlookMode(mode);
+  };
 
   // Build rows without customEmails dependency so typing in an inline email box never re-computes 3,850 rows
   const baseRows = useMemo(
@@ -143,12 +157,42 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
     [baseRows, customEmails]
   );
 
+  const sheetCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const r of allRows) {
+      m.set(r.sheetId, (m.get(r.sheetId) || 0) + 1);
+    }
+    return m;
+  }, [allRows]);
+
+  const activeSheetId =
+    selectedSheetId !== 'all' && sheets.some((s) => s.id === selectedSheetId)
+      ? selectedSheetId
+      : 'all';
+
+  const sheetLabelById = useMemo(() => {
+    const baseCounts = new Map<string, number>();
+    for (const s of sheets) {
+      const base = `${s.network} ${s.region}`.trim() || s.name;
+      baseCounts.set(base, (baseCounts.get(base) || 0) + 1);
+    }
+    const labels = new Map<string, string>();
+    for (const s of sheets) {
+      const base = `${s.network} ${s.region}`.trim() || s.name;
+      labels.set(
+        s.id,
+        (baseCounts.get(base) || 0) > 1 ? `${base} · ${s.name}` : base
+      );
+    }
+    return labels;
+  }, [sheets]);
+
   // Apply sheet + search + global filters + email filter before computing status tab counts
   const baseFiltered = useMemo(() => {
     const q = localSearch.trim().toLowerCase();
     const gq = globalSearchQuery.trim().toLowerCase();
     return allRows.filter((r) => {
-      if (sheetFilter !== 'all' && r.sheetId !== sheetFilter) return false;
+      if (activeSheetId !== 'all' && r.sheetId !== activeSheetId) return false;
       if (onlyWithEmail && !(r.email && r.email.includes('@'))) return false;
       if (
         selectedMediaType !== 'all' &&
@@ -188,7 +232,7 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
     });
   }, [
     allRows,
-    sheetFilter,
+    activeSheetId,
     onlyWithEmail,
     localSearch,
     globalSearchQuery,
@@ -254,7 +298,11 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
     });
   }, [baseFiltered, statusFilter, sortField, sortDesc]);
 
-  const visibleRows = filteredAndSorted.slice(0, visibleCount);
+  // When a single sheet is selected, show ALL of its publishers directly
+  const visibleRows =
+    activeSheetId !== 'all'
+      ? filteredAndSorted
+      : filteredAndSorted.slice(0, visibleCount);
 
   const rowByUid = useMemo(() => {
     const m = new Map<string, ThreeMonthPublisherRow>();
@@ -570,19 +618,38 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
                 />
               </div>
 
+              {sheets.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeSheetId('all');
+                    setVisibleCount(100);
+                  }}
+                  className={`h-8 px-2.5 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeSheetId === 'all'
+                      ? 'bg-blue-700 text-white'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  All Sheets ({allRows.length})
+                </button>
+              )}
+
               <select
                 aria-label="Filter by sheet"
-                value={sheetFilter}
+                value={activeSheetId}
                 onChange={(e) => {
-                  setSheetFilter(e.target.value);
+                  onChangeSheetId(e.target.value);
                   setVisibleCount(100);
                 }}
-                className="h-8 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 max-w-[200px] cursor-pointer"
+                className="h-8 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 max-w-[210px] cursor-pointer font-medium"
               >
-                <option value="all">All Sheets ({sheets.length})</option>
+                <option value="all">
+                  All Sheets ({sheets.length} · {allRows.length})
+                </option>
                 {sheets.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.name} ({s.network} {s.region})
+                    {sheetLabelById.get(s.id) || s.name} ({sheetCounts.get(s.id) || 0})
                   </option>
                 ))}
               </select>
@@ -631,7 +698,7 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
           </div>
 
           {/* Segmented Status Filter Bar */}
-          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             {(
               [
                 { id: 'all', label: `All (${counts.all})` },
@@ -801,9 +868,10 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
                         includePerformanceTable: true,
                       })
                     : null;
-                  const quickMailto =
+                  const quickComposeUrl =
                     hasEmail && quickDraft
-                      ? buildSafeMailtoUrl(
+                      ? buildSafeComposeUrl(
+                          outlookMode,
                           row.email!,
                           quickDraft.subject,
                           quickDraft.body,
@@ -912,10 +980,22 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
                             <Mail className="w-3.5 h-3.5" />
                             Auto Email
                           </button>
-                          {quickMailto && (
+                          {quickComposeUrl && (
                             <a
-                              href={quickMailto}
-                              title="Open single draft directly in Outlook / Mail App"
+                              href={quickComposeUrl}
+                              target={
+                                outlookMode === 'mailto' ? undefined : '_blank'
+                              }
+                              rel={
+                                outlookMode === 'mailto'
+                                  ? undefined
+                                  : 'noopener noreferrer'
+                              }
+                              title={
+                                outlookMode === 'mailto'
+                                  ? 'Open single draft in Desktop Mail App'
+                                  : 'Open single draft in Outlook (Chrome)'
+                              }
                               className="inline-flex items-center justify-center w-8 h-8 text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors shrink-0"
                             >
                               <ExternalLink className="w-3.5 h-3.5" />
@@ -942,7 +1022,7 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
           </table>
         </div>
 
-        {filteredAndSorted.length > visibleCount && (
+        {activeSheetId === 'all' && filteredAndSorted.length > visibleCount && (
           <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
             <span className="font-mono tabular-nums">
               Showing {visibleRows.length} of {filteredAndSorted.length}{' '}
@@ -971,6 +1051,8 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
       <OutlookBulkModal
         isOpen={isBulkModalOpen}
         rows={selectedRows}
+        outlookMode={outlookMode}
+        onChangeOutlookMode={handleChangeOutlookMode}
         onSaveEmail={onSaveEmail}
         onSaveOutreachBatch={onSaveOutreachBatch}
         onClose={() => setIsBulkModalOpen(false)}

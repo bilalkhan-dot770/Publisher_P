@@ -566,20 +566,59 @@ export function buildCompactThreeMonthTableText(pub: PublisherInsight): string {
   return lines.join('\n');
 }
 
-export function buildSafeMailtoUrl(
+export type OutlookLaunchMode = 'outlook_office' | 'outlook_live' | 'mailto';
+
+const OUTLOOK_MODE_STORAGE_KEY = 'affiliatepulse_outlook_mode_v1';
+
+export function getSavedOutlookMode(): OutlookLaunchMode {
+  try {
+    const raw = localStorage.getItem(OUTLOOK_MODE_STORAGE_KEY);
+    if (
+      raw === 'outlook_office' ||
+      raw === 'outlook_live' ||
+      raw === 'mailto'
+    ) {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'outlook_office';
+}
+
+export function saveOutlookMode(mode: OutlookLaunchMode): void {
+  try {
+    localStorage.setItem(OUTLOOK_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function buildSafeComposeUrl(
+  mode: OutlookLaunchMode,
   to: string,
   subject: string,
   body: string,
   fallbackPub?: PublisherInsight
 ): { url: string; wasTrimmed: boolean } {
-  const encodeMailto = (b: string) =>
-    `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(
-      subject
-    )}&body=${encodeURIComponent(b)}`;
+  const encodeForMode = (b: string) => {
+    const t = encodeURIComponent(to);
+    const s = encodeURIComponent(subject);
+    const bodyEnc = encodeURIComponent(b);
+    if (mode === 'outlook_office') {
+      return `https://outlook.office.com/mail/deeplink/compose?to=${t}&subject=${s}&body=${bodyEnc}`;
+    }
+    if (mode === 'outlook_live') {
+      return `https://outlook.live.com/mail/0/deeplink/compose?to=${t}&subject=${s}&body=${bodyEnc}`;
+    }
+    return `mailto:${t}?subject=${s}&body=${bodyEnc}`;
+  };
 
-  const fullUrl = encodeMailto(body);
-  // Windows/Outlook mailto protocol URL cap is ~2048 chars; keep safely <= 1900 chars
-  if (fullUrl.length <= 1900) {
+  // Windows mailto cap is ~2048 chars; Outlook Web IIS URL cap is safely handled <= 2400 chars
+  const maxUrlLen = mode === 'mailto' ? 1900 : 2400;
+
+  const fullUrl = encodeForMode(body);
+  if (fullUrl.length <= maxUrlLen) {
     return { url: fullUrl, wasTrimmed: false };
   }
 
@@ -588,16 +627,17 @@ export function buildSafeMailtoUrl(
     const compactTable = buildCompactThreeMonthTableText(fallbackPub);
     if (fullTable && compactTable && body.includes(fullTable)) {
       const compactBody = body.replace(fullTable, compactTable);
-      const compactUrl = encodeMailto(compactBody);
-      if (compactUrl.length <= 1900) {
+      const compactUrl = encodeForMode(compactBody);
+      if (compactUrl.length <= maxUrlLen) {
         return { url: compactUrl, wasTrimmed: true };
       }
     }
   }
 
-  // Last-resort clean truncation at line boundary so mailto link still opens in Outlook
+  // Last-resort clean truncation at line boundary so link still opens cleanly
   let trimmedBody = body;
-  while (encodeMailto(trimmedBody).length > 1860 && trimmedBody.length > 100) {
+  const safeLimit = maxUrlLen - 60;
+  while (encodeForMode(trimmedBody).length > safeLimit && trimmedBody.length > 100) {
     trimmedBody = trimmedBody.slice(0, Math.floor(trimmedBody.length * 0.85));
   }
   const lastNewline = trimmedBody.lastIndexOf('\n');
@@ -605,8 +645,18 @@ export function buildSafeMailtoUrl(
     trimmedBody = trimmedBody.slice(0, lastNewline);
   }
   return {
-    url: encodeMailto(`${trimmedBody}\n\n[Truncated for Mail App limit]`),
+    url: encodeForMode(`${trimmedBody}\n\n[Compact summary — full table available via Preview]`),
     wasTrimmed: true,
   };
 }
+
+export function buildSafeMailtoUrl(
+  to: string,
+  subject: string,
+  body: string,
+  fallbackPub?: PublisherInsight
+): { url: string; wasTrimmed: boolean } {
+  return buildSafeComposeUrl('mailto', to, subject, body, fallbackPub);
+}
+
 

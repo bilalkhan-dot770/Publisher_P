@@ -414,8 +414,8 @@ export default function App() {
     []
   );
 
-  // Filtered sheets by network/region/tracker
-  const filteredSheets = useMemo(() => {
+  // Filtered sheets by network/region only (keeps all sheets available in sheet-wise tabs)
+  const networkRegionSheets = useMemo(() => {
     return sheets.filter((s) => {
       if (selectedNetwork !== 'all' && s.network !== selectedNetwork) {
         return false;
@@ -423,12 +423,15 @@ export default function App() {
       if (selectedRegion !== 'all' && s.region !== selectedRegion) {
         return false;
       }
-      if (selectedSheetId !== 'all' && s.id !== selectedSheetId) {
-        return false;
-      }
       return true;
     });
-  }, [sheets, selectedNetwork, selectedRegion, selectedSheetId]);
+  }, [sheets, selectedNetwork, selectedRegion]);
+
+  // Filtered sheets by network/region/tracker
+  const filteredSheets = useMemo(() => {
+    if (selectedSheetId === 'all') return networkRegionSheets;
+    return networkRegionSheets.filter((s) => s.id === selectedSheetId);
+  }, [networkRegionSheets, selectedSheetId]);
 
   const allAvailableMonths = useMemo(() => {
     const map = new Map<string, string>();
@@ -943,10 +946,12 @@ export default function App() {
 
         {activeTab === 'pulse3m' && (
           <ThreeMonthPulseView
-            sheets={filteredSheets}
-            insights={allInsights}
+            sheets={networkRegionSheets}
+            insights={fullHistoryInsights}
             customEmails={customEmails}
             outreachMap={outreachMap}
+            selectedSheetId={selectedSheetId}
+            onChangeSheetId={setSelectedSheetId}
             globalSearchQuery={searchQuery}
             selectedMediaType={selectedMediaType}
             selectedTier={selectedTier}
