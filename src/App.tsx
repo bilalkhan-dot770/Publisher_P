@@ -15,7 +15,6 @@ import { ThreeMonthPulseView } from './components/ThreeMonthPulseView';
 import { TopBar, ActiveTab } from './components/TopBar';
 import { TopRegionsView } from './components/TopRegionsView';
 import { DEFAULT_FX_RATES, UsdSummaryView } from './components/UsdSummaryView';
-import { getInitialAttachedSheet } from './data/initialTracker';
 import {
   clearAccessToken,
   getAccessToken,
@@ -51,82 +50,86 @@ function loadSavedSheets(): LinkedSheet[] {
     const raw = localStorage.getItem(STORAGE_SHEETS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.map((s: LinkedSheet) => {
-          let updated = s;
-          if (
-            s.id === 'attached-awin-11684' &&
-            ((s.parserVersion || 1) < CURRENT_PARSER_VERSION ||
-              s.region === 'US / Global' ||
-              s.summaryRows.every((r) => r.totalRevenue === 0))
-          ) {
-            return getInitialAttachedSheet();
-          } else if (s.region === 'Global' || s.region === 'Auto-detect') {
-            const inf = inferMetaFromTitle(s.name);
-            if (inf.region || inf.network || inf.currency) {
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((s: LinkedSheet) => s.id !== 'attached-awin-11684')
+          .map((s: LinkedSheet) => {
+            let updated = s;
+            if (s.region === 'Global' || s.region === 'Auto-detect') {
+              const inf = inferMetaFromTitle(s.name);
+              if (inf.region || inf.network || inf.currency) {
+                updated = {
+                  ...updated,
+                  network:
+                    s.network === 'Custom' || s.network === 'Auto-detect'
+                      ? inf.network || s.network
+                      : s.network,
+                  region: inf.region || s.region,
+                  currency: inf.currency || s.currency,
+                };
+              }
+            }
+
+            // Clean stray numeric-only publisher rows and all-zero placeholder months from cached parses
+            const cleanPubs = (updated.publisherRows || []).filter(
+              (r) => !/^\d+\.\d+$/.test(String(r.publisherName || '').trim())
+            );
+            const cleanSummary = (updated.summaryRows || []).filter(
+              (r) =>
+                r.totalRevenue > 0 ||
+                r.totalCommission > 0 ||
+                r.totalClicks > 0 ||
+                r.transactions > 0 ||
+                r.publishersWithSales > 0
+            );
+
+            // Ensure AWIN DE (Advertiser 11684 / German publisher sheets) always uses DE + € instead of Global + $
+            const isAwinDeSheet =
+              updated.network === 'AWIN' &&
+              (updated.region === 'DE' ||
+                ((updated.region === 'Global' || updated.region === 'Auto-detect') &&
+                  (updated.name.includes('11684') ||
+                    cleanPubs.filter(
+                      (r) =>
+                        /\bgmbh\b|\-\s*de\b|atolls\s*de|alleaktionscode/i.test(
+                          r.publisherName
+                        ) ||
+                        r.country === 'DE' ||
+                        r.country === 'Germany'
+                    ).length >= 2)));
+            if (isAwinDeSheet) {
               updated = {
                 ...updated,
-                network:
-                  s.network === 'Custom' || s.network === 'Auto-detect'
-                    ? inf.network || s.network
-                    : s.network,
-                region: inf.region || s.region,
-                currency: inf.currency || s.currency,
+                region: 'DE',
+                currency: '€',
               };
             }
-          }
 
-          // Clean stray numeric-only publisher rows and all-zero placeholder months from cached parses
-          const cleanPubs = (updated.publisherRows || []).filter(
-            (r) => !/^\d+\.\d+$/.test(String(r.publisherName || '').trim())
-          );
-          const cleanSummary = (updated.summaryRows || []).filter(
-            (r) =>
-              r.totalRevenue > 0 ||
-              r.totalCommission > 0 ||
-              r.totalClicks > 0 ||
-              r.transactions > 0 ||
-              r.publishersWithSales > 0
-          );
+            const isOutdated =
+              (updated.parserVersion || 1) < CURRENT_PARSER_VERSION;
+            const resolvedSyncStatus =
+              updated.syncStatus === 'syncing'
+                ? updated.lastSyncedAt
+                  ? 'synced'
+                  : 'idle'
+                : updated.syncStatus;
 
-          // Ensure AWIN DE (Advertiser 11684 / German publisher sheets) always uses DE + € instead of Global + $
-          const isAwinDeSheet =
-            updated.network === 'AWIN' &&
-            (updated.region === 'DE' ||
-              ((updated.region === 'Global' || updated.region === 'Auto-detect') &&
-                (updated.name.includes('11684') ||
-                  cleanPubs.filter(
-                    (r) =>
-                      /\bgmbh\b|\-\s*de\b|atolls\s*de|alleaktionscode/i.test(
-                        r.publisherName
-                      ) ||
-                      r.country === 'DE' ||
-                      r.country === 'Germany'
-                  ).length >= 2)));
-          if (isAwinDeSheet) {
-            updated = {
+            return {
               ...updated,
-              region: 'DE',
-              currency: '€',
+              syncStatus: resolvedSyncStatus,
+              summaryRows: cleanSummary,
+              publisherRows: cleanPubs,
+              needsResync:
+                updated.needsResync ||
+                (updated.sourceType === 'google_sheet' && isOutdated),
             };
-          }
-
-          const isOutdated = (updated.parserVersion || 1) < CURRENT_PARSER_VERSION;
-          return {
-            ...updated,
-            summaryRows: cleanSummary,
-            publisherRows: cleanPubs,
-            needsResync:
-              updated.needsResync ||
-              (updated.sourceType === 'google_sheet' && isOutdated),
-          };
-        });
+          });
       }
     }
   } catch {
     // ignore storage errors
   }
-  return [getInitialAttachedSheet()];
+  return [];
 }
 
 function loadSavedJson<T>(key: string, fallback: T): T {

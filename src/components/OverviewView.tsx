@@ -269,15 +269,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-base font-semibold text-slate-900">
-              Summary loaded — connect live Google Sheets for publisher-level
-              alerts
+              {sheets.length === 0
+                ? 'No spreadsheets connected yet — link your Google Sheets or upload CSVs'
+                : 'Summary loaded — connect live Google Sheets for publisher-level alerts'}
             </h2>
             <p className="text-sm text-slate-600 max-w-3xl">
-              Your current view shows the monthly totals from your attached AWIN
-              Summary CSV. Link your full Google Spreadsheet(s) so the app can
-              automatically scan every monthly tab (March 2026 – Oct 2026, etc.)
-              and surface individual publishers who dropped, are growing from
-              hundreds toward thousands, or send clicks without converting.
+              {sheets.length === 0
+                ? 'Only the Google Sheets or CSV trackers you add will appear here. Link your spreadsheet(s) or import a saved backup (.json) to view multi-region sales, monthly trends, and publisher alerts.'
+                : 'Your current view shows monthly summary totals. Link your full Google Spreadsheet(s) so the app can scan every monthly tab and surface individual publishers who dropped, are growing, or send clicks without converting.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">

@@ -131,6 +131,16 @@ export const SheetsManagerView: React.FC<SheetsManagerViewProps> = ({
       </div>
 
       <div className="space-y-3">
+        {sheets.length === 0 && (
+          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center space-y-3">
+            <p className="text-sm font-medium text-slate-800">
+              No Google Sheets or CSV files connected yet
+            </p>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              Only the sheets you link yourself will appear here. Click &ldquo;Link New Google Sheet&rdquo; above to add your trackers.
+            </p>
+          </div>
+        )}
         {sheets.map((sheet) => {
           const isExpanded = expandedId === sheet.id;
           const totalRev = sheet.summaryRows.reduce(
