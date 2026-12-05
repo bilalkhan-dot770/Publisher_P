@@ -1049,9 +1049,17 @@ export function buildBestRegionPerEvent(params: {
   scope: EventScopeMode;
   overrides: EventDateOverrides;
   fxRates: FxRatesConfig;
+  /** Only sheets of this network (e.g. 'CJ'); all networks when omitted. */
+  network?: string;
 }): BestRegionEventRow[] {
-  const { sheets, manualDailyRows, events, years, scope, overrides, fxRates } =
+  const { sheets, manualDailyRows, events, years, scope, overrides, fxRates, network } =
     params;
+  // A region can span several networks (US is on both Impact and CJ), so
+  // the table can narrow to one network to compare them sheet by sheet.
+  const filteredSheets =
+    network && network !== 'all'
+      ? sheets.filter((s) => s.network === network)
+      : sheets;
   return events.map((eventDef) => ({
     eventId: eventDef.id,
     eventName: eventDef.name,
@@ -1060,7 +1068,7 @@ export function buildBestRegionPerEvent(params: {
       // Top publishers are discarded here (insights: []), only the region
       // metrics are kept.
       const comparison = buildEventRegionComparison({
-        sheets,
+        sheets: filteredSheets,
         insights: [],
         manualDailyRows,
         eventDef,

@@ -261,6 +261,24 @@ export const EventsView: React.FC<EventsViewProps> = ({
     return 'all';
   });
 
+  // Same table, one network at a time: a region can span several
+  // networks (US is on both Impact and CJ), so this narrows the figures
+  // to a single network to compare them sheet by sheet.
+  const [bestNetworkFilter, setBestNetworkFilter] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem(EVENTS_VIEW_STORAGE_KEY);
+      if (raw) {
+        const n = String(
+          (JSON.parse(raw) as { bestNetworkFilter?: unknown }).bestNetworkFilter || 'all'
+        );
+        if (n) return n;
+      }
+    } catch {
+      // ignore corrupt storage
+    }
+    return 'all';
+  });
+
   // Persist the view selection so it survives leaving the tab.
   useEffect(() => {
     try {
@@ -273,12 +291,13 @@ export const EventsView: React.FC<EventsViewProps> = ({
           bestYearA,
           bestYearB,
           bestRegionFilter,
+          bestNetworkFilter,
         })
       );
     } catch {
       // ignore storage failures
     }
-  }, [selectedEventId, selectedYear, scope, bestYearA, bestYearB, bestRegionFilter]);
+  }, [selectedEventId, selectedYear, scope, bestYearA, bestYearB, bestRegionFilter, bestNetworkFilter]);
   const [pubRegionFilter, setPubRegionFilter] = useState<string>('all');
   // Top Publishers YoY view: 'all' = every publisher (current-year sales
   // first, dropped publishers at the bottom), 'both' = sales in both
@@ -369,9 +388,24 @@ export const EventsView: React.FC<EventsViewProps> = ({
   // Top Publishers always show BOTH years side by side (one merged row
   // per publisher), whatever period tab the region table is on.
   const filteredMergedPublishers = useMemo(() => {
-    if (pubRegionFilter === 'all') return comparison.mergedTopPublishers;
-    return comparison.mergedTopPublishers.filter((p) => p.region === pubRegionFilter);
-  }, [comparison.mergedTopPublishers, pubRegionFilter]);
+    let list = comparison.mergedTopPublishers;
+    if (pubRegionFilter !== 'all') {
+      list = list.filter((p) => p.region === pubRegionFilter);
+    }
+    // Same Network filter as the Best Region per Event table: a region can
+    // span several networks (US is on both Impact and CJ), so the Top
+    // Publishers table — and its Export, which uses this same list — follow
+    // the selected network too. (bestNetworkFilter state is defined above;
+    // effectiveBestNetwork is defined later, so the known-network check is
+    // done inline here.)
+    if (bestNetworkFilter !== 'all') {
+      const knownNetworks = new Set(sheets.map((s) => s.network));
+      if (knownNetworks.has(bestNetworkFilter)) {
+        list = list.filter((p) => p.network === bestNetworkFilter);
+      }
+    }
+    return list;
+  }, [comparison.mergedTopPublishers, pubRegionFilter, bestNetworkFilter, sheets]);
   const regionsWithBothYears = comparison.regions.filter((r) => r.dataSource !== 'no_data' && r.prevDataSource !== 'no_data');
   const likeForLikeCurrent = regionsWithBothYears.reduce((sum, r) => sum + r.usdRevenue, 0);
   const likeForLikePrevious = regionsWithBothYears.reduce((sum, r) => sum + r.prevUsdRevenue, 0);
@@ -543,25 +577,45 @@ export const EventsView: React.FC<EventsViewProps> = ({
     return [bestYearA];
   }, [bestYearA, bestYearB]);
 
+  const bestNetworksList = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of sheets) {
+      if (s.network) set.add(s.network.trim());
+    }
+    return [...set].sort();
+  }, [sheets]);
+
+  // A stored network filter can go stale; fall back to all.
+  const effectiveBestNetwork =
+    bestNetworkFilter === 'all' || bestNetworksList.includes(bestNetworkFilter)
+      ? bestNetworkFilter
+      : 'all';
+
+  const filteredBestSheets = useMemo(() => {
+    if (effectiveBestNetwork === 'all') return sheets;
+    return sheets.filter((s) => s.network === effectiveBestNetwork);
+  }, [sheets, effectiveBestNetwork]);
+
   const bestPerEvent = useMemo(() => {
     return buildBestRegionPerEvent({
-      sheets,
+      sheets: filteredBestSheets,
       manualDailyRows,
       events: allEvents,
       years: bestYears,
       scope,
       overrides: dateOverrides,
       fxRates,
+      network: effectiveBestNetwork,
     });
-  }, [sheets, manualDailyRows, allEvents, bestYears, scope, dateOverrides, fxRates]);
+  }, [filteredBestSheets, manualDailyRows, allEvents, bestYears, scope, dateOverrides, fxRates, effectiveBestNetwork]);
 
   const bestRegionsList = useMemo(() => {
     const set = new Set<string>();
-    for (const s of sheets) {
+    for (const s of filteredBestSheets) {
       if (s.region) set.add(s.region.trim());
     }
     return [...set].sort();
-  }, [sheets]);
+  }, [filteredBestSheets]);
 
   // A stored region filter can go stale (region renamed); fall back to all.
   const effectiveBestRegion =
@@ -1002,7 +1056,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `event-best-region-per-event-${y1}${y2 ? `-vs-${y2}` : ''}.csv`;
+    a.download = `event-best-region-per-event-${y1}${y2 ? `-vs-${y2}` : ''}${effectiveBestNetwork !== 'all' ? `-${effectiveBestNetwork}` : ''}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1562,6 +1616,20 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 ))}
               </select>
             </label>
+            <label className="flex items-center gap-1.5 text-xs text-slate-600">
+              <span className="font-medium">Network</span>
+              <select
+                aria-label="Best table network filter"
+                value={effectiveBestNetwork}
+                onChange={(e) => setBestNetworkFilter(e.target.value)}
+                className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
+              >
+                <option value="all">All networks</option>
+                {bestNetworksList.map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
+            </label>
             <button
               type="button"
               onClick={handleExportBestCsv}
@@ -1733,6 +1801,21 @@ export const EventsView: React.FC<EventsViewProps> = ({
               {comparison.regions.map((r) => (
                 <option key={r.region} value={r.region}>
                   {r.region}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter top publishers by network"
+              value={effectiveBestNetwork}
+              onChange={(e) => setBestNetworkFilter(e.target.value)}
+              className="h-8 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
+            >
+              <option value="all">
+                All Networks
+              </option>
+              {bestNetworksList.map((n) => (
+                <option key={n} value={n}>
+                  {n}
                 </option>
               ))}
             </select>
