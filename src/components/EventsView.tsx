@@ -19,6 +19,7 @@ import {
   PublisherInsight,
 } from '../types/affiliate';
 import { formatCurrency, formatInt } from '../utils/analyzer';
+import { EventsPlannerPanel } from './EventsPlannerPanel';
 import { parseCsvText, parseDailyTabRows } from '../services/sheetsApi';
 import {
   BUILTIN_SPECIAL_EVENTS,
@@ -132,7 +133,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const [sortKey, setSortKey] = useState<RegionSortKey>('usdRevenue');
   const [sortDesc, setSortDesc] = useState<boolean>(true);
 
-  // Add Custom Event modal state
+  // Add Event modal state
   const [isAddEventOpen, setIsAddEventOpen] = useState(false);
   const [newEventName, setNewEventName] = useState('');
   const [newEventDate, setNewEventDate] = useState(
@@ -447,13 +448,25 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
   return (
     <div className="space-y-6">
+      <EventsPlannerPanel
+        events={allEvents}
+        sheets={sheets}
+        dateOverrides={dateOverrides}
+        selectedEventId={selectedEvent.id}
+        onSelectEvent={(eventId, year) => {
+          setSelectedEventId(eventId);
+          setSelectedYear(year);
+          setPubRegionFilter('all');
+        }}
+      />
+
       {/* Event Filter & Calendar Control Bar */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="flex flex-wrap items-center gap-2.5">
               <h2 className="text-base font-semibold text-slate-900">
-                Special Events &amp; Peak Campaign Tracker
+                Events &amp; Campaigns
               </h2>
               <span
                 className={`text-xs font-medium ${
@@ -468,9 +481,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              {selectedEvent.description}. Compare all regions in USD, pick
-              regional calendar dates, and monitor YoY growth as daily or
-              monthly sheets are updated.
+              Plan upcoming campaigns and compare past event performance across regions and publishers.
             </p>
           </div>
 
@@ -486,7 +497,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer whitespace-nowrap"
             >
               <Upload className="w-3.5 h-3.5" />
-              Upload Daily Event CSV
+              Upload Daily Data
             </button>
             <button
               type="button"
@@ -503,7 +514,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
-              Export CSV
+              Export Report
             </button>
           </div>
         </div>
@@ -512,7 +523,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
         <div className="flex flex-wrap items-end gap-3 pt-1 border-t border-slate-100 text-xs">
           <label className="space-y-1">
             <span className="text-slate-600 block font-medium">
-              Special Event
+              Event
             </span>
             <select
               aria-label="Select special event"
@@ -571,7 +582,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
           <label className="space-y-1">
             <span className="text-slate-600 block font-medium">
-              Comparison Window
+              Data comparison
             </span>
             <select
               aria-label="Comparison window mode"
@@ -614,7 +625,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               className="inline-flex items-center gap-1 h-9 px-3 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Reset Calendar Dates
+              Reset dates
             </button>
           )}
 
@@ -630,29 +641,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
           )}
         </div>
 
-        {/* Quick Event Shortcuts */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-1">
-          {allEvents.map((ev) => {
-            const active = ev.id === selectedEvent.id;
-            return (
-              <button
-                key={ev.id}
-                type="button"
-                onClick={() => {
-                  setSelectedEventId(ev.id);
-                  setPubRegionFilter('all');
-                }}
-                className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {ev.name}
-              </button>
-            );
-          })}
-        </div>
       </div>
 
       {/* Top 4 KPI Cards */}
