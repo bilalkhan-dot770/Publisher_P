@@ -454,6 +454,8 @@ export interface EventTopPublisher {
   conversionRate: number;
   source: 'daily' | 'monthly';
   insight?: PublisherInsight;
+  /** When the publisher joined (from the tracker's Join Date column). */
+  joinDate?: string;
 }
 
 // One row per publisher with BOTH years side by side, for outreach:
@@ -470,6 +472,8 @@ export interface EventTopPublisherYoY {
   network: string;
   currency: string;
   prevCurrency: string;
+  /** Join date of the publisher (current year's if present, else last year's). */
+  joinDate?: string;
   current: EventTopPublisher | null;
   prev: EventTopPublisher | null;
   salesChangePct: number | null;
@@ -870,6 +874,7 @@ export function buildEventRegionComparison(params: {
               conversionRate: 0,
               source: 'daily' as const,
               insight: ins,
+              joinDate: ins?.joinDate,
             };
             cur.localRevenue += d.revenue;
             cur.usdRevenue += d.revenue * rate;
@@ -902,6 +907,7 @@ export function buildEventRegionComparison(params: {
               conversionRate: 0,
               source: 'monthly' as const,
               insight: ins,
+              joinDate: p.joinDate || ins?.joinDate,
             };
             cur.localRevenue += p.revenue;
             cur.usdRevenue += p.revenue * rate;
@@ -942,6 +948,7 @@ export function buildEventRegionComparison(params: {
       network: p.network,
       currency: p.currency,
       prevCurrency: p.currency,
+      joinDate: p.joinDate,
       current: p,
       prev: null,
       salesChangePct: null,
@@ -954,6 +961,7 @@ export function buildEventRegionComparison(params: {
       existing.prev = p;
       existing.prevCurrency = p.currency;
       if (!existing.publisherId) existing.publisherId = p.publisherId;
+      if (!existing.joinDate) existing.joinDate = p.joinDate;
       existing.salesChangePct =
         p.usdRevenue > 0 && existing.current
           ? ((existing.current.usdRevenue - p.usdRevenue) / p.usdRevenue) * 100
@@ -967,6 +975,7 @@ export function buildEventRegionComparison(params: {
         network: p.network,
         currency: p.currency,
         prevCurrency: p.currency,
+        joinDate: p.joinDate,
         current: null,
         prev: p,
         salesChangePct: p.usdRevenue > 0 ? -100 : null,

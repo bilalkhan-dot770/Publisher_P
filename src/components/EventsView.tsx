@@ -20,7 +20,7 @@ import {
 } from '../types/affiliate';
 import { formatCurrency, formatInt } from '../utils/analyzer';
 import { EventsPlannerPanel } from './EventsPlannerPanel';
-import { parseCsvText, parseDailyTabRows } from '../services/sheetsApi';
+import { parseCsvText, parseDailyTabRows, parseJoinDateMonth } from '../services/sheetsApi';
 import {
   BUILTIN_SPECIAL_EVENTS,
   buildEventRegionComparison,
@@ -71,6 +71,30 @@ function formatUsd(val: number): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+}
+
+// Join date as a short "Mon YYYY" label (e.g. "Jan 2024") from the tracker's
+// Join Date column. The sheet stores it in many shapes (Excel serial,
+// DD/MM/YY, "Jan 2024", ISO); parseJoinDateMonth normalises the month, but
+// it defaults a missing year to the current year, so only trust its label
+// when the raw value actually carries a year (or is a serial). Otherwise
+// show the stored value as-is. Never invent a date — empty stays "—".
+function formatJoinDate(raw?: string): string {
+  if (!raw) return '—';
+  const s = raw.trim();
+  if (!s) return '—';
+  const iso = s.match(/^(\d{4})-(\d{2})-\d{2}/);
+  if (iso) {
+    return new Date(`${iso[1]}-${iso[2]}-01T12:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  }
+  const hasYear =
+    /\b(19|20)\d{2}\b/.test(s) ||
+    /\d{1,2}[-/]\d{1,2}[-/]\d{2}\b/.test(s) ||
+    /^\d{5}(?:\.\d+)?$/.test(s) ||
+    /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+['’]?\d{2}\b/i.test(s);
+  const parsed = parseJoinDateMonth(s);
+  if (parsed && hasYear) return parsed.monthLabel;
+  return s.length > 14 ? `${s.slice(0, 14)}…` : s;
 }
 
 function getNearestEventId(events: SpecialEventDef[], year: number): string {
@@ -341,6 +365,38 @@ export const EventsView: React.FC<EventsViewProps> = ({
     if (pubYoYFilter === 'dropped') return filteredMergedPublishers.filter((p) => !p.current && p.prev);
     return filteredMergedPublishers;
   }, [filteredMergedPublishers, pubYoYFilter]);
+  // Totals over the FULL currently filtered publisher set (not just the
+  // visible 50 rows) — so they update with the region filter and the YoY
+  // filter. Sales are summed in USD because regions use different native
+  // currencies, so a single native-currency total is impossible. Clicks
+  // and orders are currency-free and sum directly.
+  const publisherTotals = useMemo(() => {
+    let curUsd = 0;
+    let prevUsd = 0;
+    let curClicks = 0;
+    let prevClicks = 0;
+    let curOrders = 0;
+    let prevOrders = 0;
+    for (const row of shownTopPublishers) {
+      curUsd += row.current?.usdRevenue ?? 0;
+      prevUsd += row.prev?.usdRevenue ?? 0;
+      curClicks += row.current?.clicks ?? 0;
+      prevClicks += row.prev?.clicks ?? 0;
+      curOrders += row.current?.orders ?? 0;
+      prevOrders += row.prev?.orders ?? 0;
+    }
+    return {
+      curUsd,
+      prevUsd,
+      curClicks,
+      prevClicks,
+      curOrders,
+      prevOrders,
+      changePct: prevUsd > 0 ? ((curUsd - prevUsd) / prevUsd) * 100 : null,
+      curCr: curClicks > 0 ? (curOrders / curClicks) * 100 : null,
+      prevCr: prevClicks > 0 ? (prevOrders / prevClicks) * 100 : null,
+    };
+  }, [shownTopPublishers]);
   const prevSortValue = (reg: EventRegionMetric, key: RegionSortKey): number => {
     switch (key) {
       case 'usdRevenue':
@@ -645,9 +701,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
       `Clicks ${selectedYear - 1}`,
       `Orders ${selectedYear - 1}`,
       `CR ${selectedYear - 1} %`,
+      'Join Date',
       'Sales Change %',
     ];
-    const rows = shownTopPublishers.map((row) => [
+    const dataRows = shownTopPublishers.map((row) => [
       selectedEvent.name,
       row.publisherName,
       row.publisherId || '',
@@ -667,8 +724,35 @@ export const EventsView: React.FC<EventsViewProps> = ({
       row.prev ? String(Math.round(row.prev.clicks)) : '',
       row.prev ? String(Math.round(row.prev.orders)) : '',
       row.prev ? row.prev.conversionRate.toFixed(2) : '',
+      formatJoinDate(row.joinDate),
       row.salesChangePct !== null ? `${row.salesChangePct.toFixed(1)}%` : '',
     ]);
+    // Totals row first (same totals as the on-screen row, over the full
+    // filtered set). Sales totals are USD — regions use different currencies.
+    const totalRow = [
+      selectedEvent.name,
+      `TOTAL (${shownTopPublishers.length} publishers)`,
+      '',
+      'All',
+      '',
+      currentPeriodLabel,
+      publisherTotals.curUsd.toFixed(2),
+      '',
+      'USD',
+      String(Math.round(publisherTotals.curClicks)),
+      String(Math.round(publisherTotals.curOrders)),
+      publisherTotals.curCr !== null ? publisherTotals.curCr.toFixed(2) : '',
+      prevPeriodLabel,
+      publisherTotals.prevUsd.toFixed(2),
+      '',
+      'USD',
+      String(Math.round(publisherTotals.prevClicks)),
+      String(Math.round(publisherTotals.prevOrders)),
+      publisherTotals.prevCr !== null ? publisherTotals.prevCr.toFixed(2) : '',
+      '',
+      publisherTotals.changePct !== null ? `${publisherTotals.changePct.toFixed(1)}%` : '',
+    ];
+    const rows = [totalRow, ...dataRows];
     const csv = [headers, ...rows]
       .map((r) =>
         r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')
@@ -1248,14 +1332,63 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 <th className="py-2.5 px-3 text-right">Clicks</th>
                 <th className="py-2.5 px-3 text-right">Orders</th>
                 <th className="py-2.5 px-3 text-right">CR %</th>
+                <th className="py-2.5 px-3 whitespace-nowrap">Join Date</th>
                 <th className="py-2.5 px-4 text-right">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
+              {shownTopPublishers.length > 0 && (
+                <tr className="bg-blue-50 font-semibold border-b-2 border-blue-100">
+                  <td className="py-2.5 px-4">
+                    <span className="text-slate-900 text-[13px]">Total — {shownTopPublishers.length} publishers</span>
+                    <div className="text-[11px] text-slate-500 font-normal">Sales in USD (regions use different currencies)</div>
+                  </td>
+                  <td className="py-2.5 px-3 whitespace-nowrap text-slate-700">All regions</td>
+                  <td className="py-2.5 px-3 whitespace-nowrap">
+                    <div className="text-slate-700 font-medium">{currentPeriodLabel}</div>
+                    <div className="text-slate-500">{prevPeriodLabel}</div>
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                    <div className="font-semibold text-slate-900">{formatUsd(publisherTotals.curUsd)}</div>
+                    <div className="text-slate-700 mt-1">{formatUsd(publisherTotals.prevUsd)}</div>
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                    {publisherTotals.changePct === null ? (
+                      <span className="text-slate-400">—</span>
+                    ) : (
+                      <span
+                        className={
+                          publisherTotals.changePct < 0
+                            ? 'font-semibold text-red-600'
+                            : publisherTotals.changePct > 0
+                              ? 'font-semibold text-emerald-700'
+                              : 'text-slate-600'
+                        }
+                      >
+                        {publisherTotals.changePct >= 0 ? '+' : ''}{publisherTotals.changePct.toFixed(1)}%
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                    <div className="font-medium text-slate-900">{formatInt(publisherTotals.curClicks)}</div>
+                    <div className="text-slate-500">{formatInt(publisherTotals.prevClicks)}</div>
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                    <div className="font-medium text-slate-900">{formatInt(publisherTotals.curOrders)}</div>
+                    <div className="text-slate-500">{formatInt(publisherTotals.prevOrders)}</div>
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
+                    <div>{publisherTotals.curCr !== null ? `${publisherTotals.curCr.toFixed(2)}%` : '—'}</div>
+                    <div>{publisherTotals.prevCr !== null ? `${publisherTotals.prevCr.toFixed(2)}%` : '—'}</div>
+                  </td>
+                  <td className="py-2.5 px-3 whitespace-nowrap text-slate-500">—</td>
+                  <td className="py-2.5 px-4 text-right whitespace-nowrap">—</td>
+                </tr>
+              )}
               {shownTopPublishers.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={9}
+                    colSpan={10}
                     className="py-8 text-center text-sm text-slate-500"
                   >
                     No publisher sales data loaded for {selectedEvent.name}{' '}
@@ -1375,6 +1508,9 @@ export const EventsView: React.FC<EventsViewProps> = ({
                         <span>{row.prev ? `${row.prev.conversionRate.toFixed(2)}%` : '—'}</span>
                         {row.prev && row.prev.conversionRate > 20 && row.prev.clicks < 100 && <div className="text-[10px] font-semibold text-amber-700">Small sample — check</div>}
                       </div>
+                    </td>
+                    <td className="py-2.5 px-3 whitespace-nowrap text-slate-700">
+                      {formatJoinDate(row.joinDate)}
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
                       {insight ? (
