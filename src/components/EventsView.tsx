@@ -317,10 +317,6 @@ export const EventsView: React.FC<EventsViewProps> = ({
   // ---- Prior-year period (the "last year" tab) ----
   const currentPeriodLabel = new Date(`${masterEventDate.slice(0, 7)}-01T12:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
   const prevPeriodLabel = new Date(`${previousMonthKey}-01T12:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
-  const prevConversionRate = comparison.totals.prevClicks > 0 ? (comparison.totals.prevOrders / comparison.totals.prevClicks) * 100 : 0;
-  const prevAovUsd = comparison.totals.prevOrders > 0 ? comparison.totals.prevUsdRevenue / comparison.totals.prevOrders : 0;
-  const prevEpcUsd = comparison.totals.prevClicks > 0 ? comparison.totals.prevUsdRevenue / comparison.totals.prevClicks : 0;
-  const prevRoas = comparison.totals.prevUsdCommission > 0 ? comparison.totals.prevUsdRevenue / comparison.totals.prevUsdCommission : null;
   const prevBestRegion = [...comparison.regions].sort((a, b) => b.prevUsdRevenue - a.prevUsdRevenue || a.region.localeCompare(b.region))[0] || null;
   const prevSharePct = (reg: EventRegionMetric) => comparison.totals.prevUsdRevenue > 0 ? (reg.prevUsdRevenue / comparison.totals.prevUsdRevenue) * 100 : 0;
   const prevRegionMonthKey = (reg: EventRegionMetric) => reg.prevDataSource === 'month_fallback' ? `${selectedYear - 1}-${reg.eventDate.slice(5, 7)}` : reg.prevYearEventDate.slice(0, 7);
@@ -402,10 +398,16 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const prevExactRegions = comparison.regions.filter((r) => r.prevDataSource === 'exact_date' || r.prevDataSource === 'event_window').length;
   const prevMonthRegions = comparison.regions.filter((r) => r.prevDataSource === 'month_fallback').length;
   const shownBestRegion = periodTab === 'current' ? bestRegion : prevBestRegion;
-  const shownConversionRate = periodTab === 'current' ? comparison.totals.conversionRate : prevConversionRate;
-  const shownAovUsd = periodTab === 'current' ? comparison.totals.aovUsd : prevAovUsd;
-  const shownEpcUsd = periodTab === 'current' ? comparison.totals.epcUsd : prevEpcUsd;
-  const shownRoas = periodTab === 'current' ? comparison.totals.roas : prevRoas;
+  // Best-region line must show the best region's OWN figures, not the
+  // all-regions overall (the old code showed the overall CR/AOV/EPC/ROAS
+  // next to the best region's name). displayReg maps the raw region to
+  // the active period tab (current vs last year), so this is correct in
+  // both tabs.
+  const shownBestRegionMetrics = shownBestRegion ? displayReg(shownBestRegion) : null;
+  const shownConversionRate = shownBestRegionMetrics?.conversionRate ?? 0;
+  const shownAovUsd = shownBestRegionMetrics?.aovUsd ?? 0;
+  const shownEpcUsd = shownBestRegionMetrics?.epcUsd ?? 0;
+  const shownRoas = shownBestRegionMetrics?.roas ?? null;
 
   const toggleSort = (key: RegionSortKey) => {
     if (sortKey === key) {

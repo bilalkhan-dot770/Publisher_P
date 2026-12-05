@@ -223,24 +223,34 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
     let cmpClicks = 0;
     let baseOrders = 0;
     let cmpOrders = 0;
+    let baseMonths = 0;
+    let cmpMonths = 0;
     for (const r of yoyMatrix) {
       if (r.baseRow) {
+        baseMonths += 1;
         baseRev += r.baseRow.totalRevenue;
         baseClicks += r.baseRow.totalClicks;
         baseOrders += r.baseRow.transactions;
       }
       if (r.cmpRow) {
+        cmpMonths += 1;
         cmpRev += r.cmpRow.totalRevenue;
         cmpClicks += r.cmpRow.totalClicks;
         cmpOrders += r.cmpRow.transactions;
       }
     }
+    // The TOTAL YoY % only means something when both years cover the same
+    // months. When one year is partial (e.g. 2025 has November only), the
+    // totals compare a full year against one month — hide the % and say so
+    // plainly instead of showing a huge misleading number. Per-month YoY
+    // rows above are unaffected (they stay like-for-like).
+    const yoyPartial = baseMonths !== cmpMonths;
     const yoyRevPct =
-      baseRev > 0
+      !yoyPartial && baseRev > 0
         ? Number((((cmpRev - baseRev) / baseRev) * 100).toFixed(1))
         : null;
     const yoyClicksPct =
-      baseClicks > 0
+      !yoyPartial && baseClicks > 0
         ? Number((((cmpClicks - baseClicks) / baseClicks) * 100).toFixed(1))
         : null;
     return {
@@ -252,6 +262,9 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
       cmpOrders,
       yoyRevPct,
       yoyClicksPct,
+      yoyPartial,
+      baseMonths,
+      cmpMonths,
     };
   }, [yoyMatrix]);
 
@@ -846,7 +859,9 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
                     </td>
                     <td className="py-3 px-3 text-right font-mono tabular-nums">
                       {yoyTotals.yoyRevPct === null ? (
-                        <span className="text-slate-400">—</span>
+                        <span className="text-slate-400">
+                          {yoyTotals.yoyPartial ? 'partial year' : '—'}
+                        </span>
                       ) : (
                         <span
                           className={
@@ -870,7 +885,9 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums">
                       {yoyTotals.yoyClicksPct === null ? (
-                        <span className="text-slate-400">—</span>
+                        <span className="text-slate-400">
+                          {yoyTotals.yoyPartial ? 'partial year' : '—'}
+                        </span>
                       ) : (
                         <span
                           className={
@@ -889,6 +906,14 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
               )}
             </tbody>
           </table>
+          {yoyTotals.yoyPartial && (
+            <div className="px-4 py-2.5 text-xs text-slate-500 border-t border-slate-100">
+              Total YoY is hidden: {baseYear} has {yoyTotals.baseMonths}{' '}
+              month(s) of data and {compareYear} has {yoyTotals.cmpMonths} —
+              the totals cover different months. Per-month YoY rows above are
+              still like-for-like.
+            </div>
+          )}
         </div>
       </div>
     </div>

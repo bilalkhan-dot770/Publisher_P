@@ -12,12 +12,14 @@ import {
   UserPlus,
 } from 'lucide-react';
 import {
+  FxRatesConfig,
   LinkedSheet,
   MonthlySummaryRow,
   PublisherInsight,
   PublisherSegment,
 } from '../types/affiliate';
 import { formatCurrency, formatInt } from '../utils/analyzer';
+import { DEFAULT_FX_RATES, getRateToUsd } from './UsdSummaryView';
 
 interface OverviewViewProps {
   sheets: LinkedSheet[];
@@ -35,6 +37,9 @@ interface OverviewViewProps {
   newJoinedCountLatest?: number;
   newJoinedMonthLabel?: string;
   newJoinedTotal?: number;
+  /** FX rates used to convert every sheet's money figures to USD. When
+      omitted, the app's default rates are used. */
+  fxRates?: FxRatesConfig;
 }
 
 export const OverviewView: React.FC<OverviewViewProps> = ({
@@ -53,29 +58,42 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   newJoinedCountLatest,
   newJoinedMonthLabel,
   newJoinedTotal,
+  fxRates = DEFAULT_FX_RATES,
 }) => {
   const [hoveredMonthKey, setHoveredMonthKey] = useState<string | null>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
 
-  const primaryCurrency = sheets[0]?.currency || '$';
+  // All aggregated money on this page is USD: every sheet's revenue and
+  // commission is converted with the FX rates before summing (summing raw
+  // local amounts mixed EUR + USD + GBP + PLN into one meaningless total,
+  // which is why this page disagreed with Monthly Trends and Events).
+  // Per-publisher and per-sheet figures still use their own currency.
+  const currency = '$';
 
   // Aggregate monthly summary across filtered sheets
   const aggregatedMonths = useMemo(() => {
     const map = new Map<string, MonthlySummaryRow>();
     for (const sheet of sheets) {
+      const rate = getRateToUsd(sheet.currency, fxRates);
       for (const row of sheet.summaryRows) {
         const existing = map.get(row.monthKey);
         if (!existing) {
-          map.set(row.monthKey, { ...row });
+          map.set(row.monthKey, {
+            ...row,
+            totalRevenue: row.totalRevenue * rate,
+            totalCommission: row.totalCommission * rate,
+            newPublishersRevenue: row.newPublishersRevenue * rate,
+            oldPublishersRevenue: row.oldPublishersRevenue * rate,
+          });
         } else {
-          existing.totalRevenue += row.totalRevenue;
-          existing.totalCommission += row.totalCommission;
+          existing.totalRevenue += row.totalRevenue * rate;
+          existing.totalCommission += row.totalCommission * rate;
           existing.totalClicks += row.totalClicks;
           existing.transactions += row.transactions;
           existing.publishersListed += row.publishersListed;
           existing.publishersWithSales += row.publishersWithSales;
-          existing.newPublishersRevenue += row.newPublishersRevenue;
-          existing.oldPublishersRevenue += row.oldPublishersRevenue;
+          existing.newPublishersRevenue += row.newPublishersRevenue * rate;
+          existing.oldPublishersRevenue += row.oldPublishersRevenue * rate;
           existing.newPublishersWithSales += row.newPublishersWithSales;
           existing.oldPublishersWithSales += row.oldPublishersWithSales;
         }
@@ -105,7 +123,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           : 0;
     }
     return sorted;
-  }, [sheets]);
+  }, [sheets, fxRates]);
 
   const totals = useMemo(() => {
     const allTimeRevenue = aggregatedMonths.reduce(
@@ -175,11 +193,19 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     );
     const top = insights.filter((p) => p.segment === 'top');
 
+    // Publisher revenues are in each publisher's own currency — convert
+    // to USD before summing across sheets, like the monthly totals.
     const revenueAtRisk = dropped.reduce(
-      (acc, p) => acc + Math.max(0, p.avgPriorRevenue - p.latestRevenue),
+      (acc, p) =>
+        acc +
+        Math.max(0, p.avgPriorRevenue - p.latestRevenue) *
+          getRateToUsd(p.currency, fxRates),
       0
     );
-    const risingTotal = rising.reduce((acc, p) => acc + p.latestRevenue, 0);
+    const risingTotal = rising.reduce(
+      (acc, p) => acc + p.latestRevenue * getRateToUsd(p.currency, fxRates),
+      0
+    );
     const wastedClicks = highClicks.reduce((acc, p) => acc + p.latestClicks, 0);
 
     return {
@@ -191,7 +217,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       risingTotal,
       wastedClicks,
     };
-  }, [insights]);
+  }, [insights, fxRates]);
 
   const maxChartRevenue = useMemo(() => {
     return Math.max(1, ...aggregatedMonths.map((m) => m.totalRevenue));
@@ -235,7 +261,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     for (const p of insights) {
       const label = p.mediaType?.trim();
       if (!label) continue;
-      const rev = isMonthFocused ? p.latestRevenue : p.totalRevenue;
+      // Convert each publisher's revenue to USD (own currency) before
+      // summing across sheets.
+      const rev =
+        (isMonthFocused ? p.latestRevenue : p.totalRevenue) *
+        getRateToUsd(p.currency, fxRates);
       const orders = isMonthFocused ? p.latestTransactions : p.totalTransactions;
       const clicks = isMonthFocused ? p.latestClicks : p.totalClicks;
       totalRev += rev;
@@ -260,7 +290,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         .filter((r) => r.count > 0)
         .sort((a, b) => b.revenue - a.revenue),
     };
-  }, [insights, selectedMonth]);
+  }, [insights, selectedMonth, fxRates]);
 
   return (
     <div className="space-y-6">
@@ -330,12 +360,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="text-xs font-medium text-slate-500">
             {totals.isMonthFocused
-              ? `Brand Sales (${totals.latest?.monthLabel || 'Selected Month'})`
-              : 'Total Brand Sales (Revenue)'}
+              ? `Brand Sales (${totals.latest?.monthLabel || 'Selected Month'}, USD)`
+              : 'Total Brand Sales (Revenue, USD)'}
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
-              {formatCurrency(totals.totalRevenue, primaryCurrency)}
+              {formatCurrency(totals.totalRevenue, currency)}
             </span>
             {totals.latest && totals.latest.revenueChangePct !== null && (
               <span
@@ -360,7 +390,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <span>
                 All-Months Total:{' '}
                 <strong className="font-mono tabular-nums text-slate-700">
-                  {formatCurrency(totals.allTimeRevenue, primaryCurrency)}
+                  {formatCurrency(totals.allTimeRevenue, currency)}
                 </strong>
               </span>
             ) : (
@@ -368,7 +398,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 Latest ({totals.latest?.monthLabel || '—'}):{' '}
                 <strong className="font-mono tabular-nums text-slate-700">
                   {totals.latest
-                    ? formatCurrency(totals.latest.totalRevenue, primaryCurrency)
+                    ? formatCurrency(totals.latest.totalRevenue, currency)
                     : '—'}
                 </strong>
               </span>
@@ -379,12 +409,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="text-xs font-medium text-slate-500">
             {totals.isMonthFocused
-              ? `Publisher Commission (${totals.latest?.monthLabel || 'Month'})`
-              : 'Publisher Commission (Payout)'}
+              ? `Publisher Commission (${totals.latest?.monthLabel || 'Month'}, USD)`
+              : 'Publisher Commission (Payout, USD)'}
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
-              {formatCurrency(totals.totalCommission, primaryCurrency)}
+              {formatCurrency(totals.totalCommission, currency)}
             </span>
             <span className="text-xs font-mono text-slate-500 tabular-nums">
               {totals.totalRevenue > 0
@@ -397,7 +427,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               <>
                 All-Months Payout:{' '}
                 <strong className="font-mono tabular-nums text-slate-700">
-                  {formatCurrency(totals.allTimeCommission, primaryCurrency)}
+                  {formatCurrency(totals.allTimeCommission, currency)}
                 </strong>
               </>
             ) : (
@@ -405,7 +435,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 Latest payout:{' '}
                 <strong className="font-mono tabular-nums text-slate-700">
                   {totals.latest
-                    ? formatCurrency(totals.latest.totalCommission, primaryCurrency)
+                    ? formatCurrency(totals.latest.totalCommission, currency)
                     : '—'}
                 </strong>
               </>
@@ -499,7 +529,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               {hasPublisherTabs
                 ? `publishers (${formatCurrency(
                     segments.revenueAtRisk,
-                    primaryCurrency,
+                    currency,
                     true
                   )}/mo gap)`
                 : 'Requires publisher-level tabs'}
@@ -531,7 +561,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               {hasPublisherTabs
                 ? `publishers (${formatCurrency(
                     segments.risingTotal,
-                    primaryCurrency,
+                    currency,
                     true
                   )} latest mo)`
                 : 'Requires publisher-level tabs'}
@@ -659,7 +689,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       className="flex-1 flex flex-col items-center h-full justify-end group cursor-pointer"
                     >
                       <div className="text-[11px] font-mono tabular-nums text-slate-600 mb-1.5 whitespace-nowrap">
-                        {formatCurrency(m.totalRevenue, primaryCurrency, true)}
+                        {formatCurrency(m.totalRevenue, currency, true)}
                       </div>
                       <div
                         className={`w-full max-w-[52px] rounded-t-md overflow-hidden flex flex-col justify-end transition-opacity ${
@@ -721,7 +751,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   <div>
                     <div className="text-slate-500">Revenue</div>
                     <div className="font-mono font-semibold text-slate-900 tabular-nums mt-0.5">
-                      {formatCurrency(hoveredMonth.totalRevenue, primaryCurrency)}
+                      {formatCurrency(hoveredMonth.totalRevenue, currency)}
                     </div>
                   </div>
                   <div>
@@ -743,7 +773,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                     <div className="font-mono font-semibold text-emerald-700 tabular-nums mt-0.5">
                       {formatCurrency(
                         hoveredMonth.newPublishersRevenue,
-                        primaryCurrency
+                        currency
                       )}{' '}
                       ({hoveredMonth.newShareOfRevenue.toFixed(1)}%)
                     </div>
@@ -973,7 +1003,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                           {ch.type} ({ch.count})
                         </span>
                         <span className="font-mono tabular-nums text-slate-700 shrink-0">
-                          {formatCurrency(ch.revenue, primaryCurrency, true)} ·{' '}
+                          {formatCurrency(ch.revenue, currency, true)} ·{' '}
                           {share.toFixed(0)}%
                         </span>
                       </div>

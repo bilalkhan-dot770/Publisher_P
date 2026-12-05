@@ -876,6 +876,7 @@ export default function App() {
             newJoinedCountLatest={latestJoinSummary.count}
             newJoinedMonthLabel={latestJoinSummary.label}
             newJoinedTotal={latestJoinSummary.total}
+            fxRates={fxRates}
           />
         )}
 
