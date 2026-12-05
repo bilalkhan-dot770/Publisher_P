@@ -456,6 +456,25 @@ export interface EventTopPublisher {
   insight?: PublisherInsight;
 }
 
+// One row per publisher with BOTH years side by side, for outreach:
+// current is the event month this year, prev the same month last year.
+// Either side is null when the publisher had no sales in that year
+// (prev null = new this year; current null = dropped this year).
+// salesChangePct is null only when there is no prior-year figure;
+// a dropped publisher (current $0, prev > $0) reads -100%.
+export interface EventTopPublisherYoY {
+  uid: string;
+  publisherName: string;
+  publisherId?: string;
+  region: string;
+  network: string;
+  currency: string;
+  prevCurrency: string;
+  current: EventTopPublisher | null;
+  prev: EventTopPublisher | null;
+  salesChangePct: number | null;
+}
+
 interface AggBucket {
   localRevenue: number;
   usdRevenue: number;
@@ -581,6 +600,7 @@ export function buildEventRegionComparison(params: {
   regions: EventRegionMetric[];
   topPublishers: EventTopPublisher[];
   prevTopPublishers: EventTopPublisher[];
+  mergedTopPublishers: EventTopPublisherYoY[];
   totals: {
     usdRevenue: number;
     prevUsdRevenue: number;
@@ -904,10 +924,66 @@ export function buildEventRegionComparison(params: {
   const topPublishers = buildTopPublishers('current');
   const prevTopPublishers = buildTopPublishers('prev');
 
+  // Merge both years into one row per publisher (matched by publisher id
+  // — falling back to the name — within the same region + network), so the
+  // Top Publishers table can show this year over last year in every row.
+  // Default order is current-year sales descending; publishers that
+  // dropped to $0 this year sink to the bottom, ordered by prior-year
+  // sales descending.
+  const yoyKey = (p: EventTopPublisher) =>
+    `${p.region}::${p.network}::${(p.publisherId || p.publisherName).toLowerCase().trim()}`;
+  const mergedMap = new Map<string, EventTopPublisherYoY>();
+  for (const p of topPublishers) {
+    mergedMap.set(yoyKey(p), {
+      uid: p.uid,
+      publisherName: p.publisherName,
+      publisherId: p.publisherId,
+      region: p.region,
+      network: p.network,
+      currency: p.currency,
+      prevCurrency: p.currency,
+      current: p,
+      prev: null,
+      salesChangePct: null,
+    });
+  }
+  for (const p of prevTopPublishers) {
+    const key = yoyKey(p);
+    const existing = mergedMap.get(key);
+    if (existing) {
+      existing.prev = p;
+      existing.prevCurrency = p.currency;
+      if (!existing.publisherId) existing.publisherId = p.publisherId;
+      existing.salesChangePct =
+        p.usdRevenue > 0 && existing.current
+          ? ((existing.current.usdRevenue - p.usdRevenue) / p.usdRevenue) * 100
+          : null;
+    } else {
+      mergedMap.set(key, {
+        uid: p.uid,
+        publisherName: p.publisherName,
+        publisherId: p.publisherId,
+        region: p.region,
+        network: p.network,
+        currency: p.currency,
+        prevCurrency: p.currency,
+        current: null,
+        prev: p,
+        salesChangePct: p.usdRevenue > 0 ? -100 : null,
+      });
+    }
+  }
+  const mergedTopPublishers = Array.from(mergedMap.values()).sort(
+    (a, b) =>
+      (b.current?.usdRevenue ?? 0) - (a.current?.usdRevenue ?? 0) ||
+      (b.prev?.usdRevenue ?? 0) - (a.prev?.usdRevenue ?? 0)
+  );
+
   return {
     regions,
     topPublishers,
     prevTopPublishers,
+    mergedTopPublishers,
     totals: {
       usdRevenue: totalUsd,
       prevUsdRevenue: prevTotalUsd,

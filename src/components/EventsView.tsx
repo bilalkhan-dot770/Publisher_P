@@ -28,6 +28,7 @@ import {
   EventDateOverrides,
   EventRegionMetric,
   EventScopeMode,
+  EventTopPublisherYoY,
   loadCustomEvents,
   loadEventDateOverrides,
   loadManualDailyRows,
@@ -196,6 +197,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
     }
   }, [selectedEventId, selectedYear, scope]);
   const [pubRegionFilter, setPubRegionFilter] = useState<string>('all');
+  // Top Publishers YoY view: 'all' = every publisher (current-year sales
+  // first, dropped publishers at the bottom), 'both' = sales in both
+  // years, 'dropped' = had sales last year, $0 this year.
+  const [pubYoYFilter, setPubYoYFilter] = useState<'all' | 'both' | 'dropped'>('all');
   const [sortKey, setSortKey] = useState<RegionSortKey>('usdRevenue');
   const [sortDesc, setSortDesc] = useState<boolean>(true);
   const [dateWarning, setDateWarning] = useState<string | null>(null);
@@ -278,10 +283,12 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const proximity = getEventProximityText(masterEventDate);
   const bestRegion: EventRegionMetric | null = comparison.regions[0] || null;
 
-  const filteredTopPublishers = useMemo(() => {
-    if (pubRegionFilter === 'all') return comparison.topPublishers;
-    return comparison.topPublishers.filter((p) => p.region === pubRegionFilter);
-  }, [comparison.topPublishers, pubRegionFilter]);
+  // Top Publishers always show BOTH years side by side (one merged row
+  // per publisher), whatever period tab the region table is on.
+  const filteredMergedPublishers = useMemo(() => {
+    if (pubRegionFilter === 'all') return comparison.mergedTopPublishers;
+    return comparison.mergedTopPublishers.filter((p) => p.region === pubRegionFilter);
+  }, [comparison.mergedTopPublishers, pubRegionFilter]);
   const regionsWithBothYears = comparison.regions.filter((r) => r.dataSource !== 'no_data' && r.prevDataSource !== 'no_data');
   const likeForLikeCurrent = regionsWithBothYears.reduce((sum, r) => sum + r.usdRevenue, 0);
   const likeForLikePrevious = regionsWithBothYears.reduce((sum, r) => sum + r.prevUsdRevenue, 0);
@@ -327,11 +334,13 @@ export const EventsView: React.FC<EventsViewProps> = ({
       ? new Date(`${reg?.prevYearEventDate || masterEventDate}T12:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
       : new Date(`${prevMonth}-01T12:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
   };
-  const filteredPrevTopPublishers = useMemo(() => {
-    if (pubRegionFilter === 'all') return comparison.prevTopPublishers;
-    return comparison.prevTopPublishers.filter((p) => p.region === pubRegionFilter);
-  }, [comparison.prevTopPublishers, pubRegionFilter]);
-  const shownTopPublishers = periodTab === 'current' ? filteredTopPublishers : filteredPrevTopPublishers;
+  const mergedBothYearsCount = filteredMergedPublishers.filter((p) => p.current && p.prev).length;
+  const mergedDroppedCount = filteredMergedPublishers.filter((p) => !p.current && p.prev).length;
+  const shownTopPublishers = useMemo(() => {
+    if (pubYoYFilter === 'both') return filteredMergedPublishers.filter((p) => p.current && p.prev);
+    if (pubYoYFilter === 'dropped') return filteredMergedPublishers.filter((p) => !p.current && p.prev);
+    return filteredMergedPublishers;
+  }, [filteredMergedPublishers, pubYoYFilter]);
   const prevSortValue = (reg: EventRegionMetric, key: RegionSortKey): number => {
     switch (key) {
       case 'usdRevenue':
@@ -609,6 +618,67 @@ export const EventsView: React.FC<EventsViewProps> = ({
     const a = document.createElement('a');
     a.href = url;
     a.download = `event-${selectedEvent.id}-${selectedYear}-region-comparison.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  // Top Publishers export: one row per publisher with BOTH years side by
+  // side, matching the on-screen table (and the active region / YoY view).
+  const handleExportPublishersCsv = () => {
+    const headers = [
+      'Event',
+      'Publisher',
+      'Publisher ID',
+      'Region',
+      'Network',
+      `Period (${selectedYear})`,
+      `Sales ${selectedYear} (USD)`,
+      `Sales ${selectedYear} (Local)`,
+      'Currency',
+      `Clicks ${selectedYear}`,
+      `Orders ${selectedYear}`,
+      `CR ${selectedYear} %`,
+      `Period (${selectedYear - 1})`,
+      `Sales ${selectedYear - 1} (USD)`,
+      `Sales ${selectedYear - 1} (Local)`,
+      'Prev Currency',
+      `Clicks ${selectedYear - 1}`,
+      `Orders ${selectedYear - 1}`,
+      `CR ${selectedYear - 1} %`,
+      'Sales Change %',
+    ];
+    const rows = shownTopPublishers.map((row) => [
+      selectedEvent.name,
+      row.publisherName,
+      row.publisherId || '',
+      row.region,
+      row.network,
+      row.current ? publisherPeriodLabel(row.current) : '',
+      row.current ? row.current.usdRevenue.toFixed(2) : '',
+      row.current ? row.current.localRevenue.toFixed(2) : '',
+      row.current ? row.current.currency : '',
+      row.current ? String(Math.round(row.current.clicks)) : '',
+      row.current ? String(Math.round(row.current.orders)) : '',
+      row.current ? row.current.conversionRate.toFixed(2) : '',
+      row.prev ? prevPublisherPeriodLabel(row.prev) : '',
+      row.prev ? row.prev.usdRevenue.toFixed(2) : '',
+      row.prev ? row.prev.localRevenue.toFixed(2) : '',
+      row.prev ? row.prev.currency : '',
+      row.prev ? String(Math.round(row.prev.clicks)) : '',
+      row.prev ? String(Math.round(row.prev.orders)) : '',
+      row.prev ? row.prev.conversionRate.toFixed(2) : '',
+      row.salesChangePct !== null ? `${row.salesChangePct.toFixed(1)}%` : '',
+    ]);
+    const csv = [headers, ...rows]
+      .map((r) =>
+        r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')
+      )
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `event-${selectedEvent.id}-${selectedYear}-publishers-yoy.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1112,31 +1182,58 @@ export const EventsView: React.FC<EventsViewProps> = ({
         </div>
       </div>
 
-      {/* Top Event Publishers Across Regions */}
+      {/* Top Event Publishers Across Regions — both years in every row */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Top Publishers — {selectedEvent.name} ({periodTab === 'current' ? currentPeriodLabel : prevPeriodLabel})
+              Top Publishers — {selectedEvent.name} ({currentPeriodLabel} vs {prevPeriodLabel})
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">Identify top converting partners for this event to send VIP vouchers, commission boosts, or thank-you outreach.</p>
-            <p className="text-xs text-slate-600 mt-1">Showing {Math.min(publisherLimit, shownTopPublishers.length)} of {shownTopPublishers.length} publishers · sorted by sales (highest first)</p>
+            <p className="text-xs text-slate-500 mt-0.5">Each row shows {currentPeriodLabel} over {prevPeriodLabel} — compare both years to spot dropped or rising partners for outreach.</p>
+            <p className="text-xs text-slate-600 mt-1">Showing {Math.min(publisherLimit, shownTopPublishers.length)} of {shownTopPublishers.length} publishers · sorted by {selectedYear} sales (highest first){pubYoYFilter === 'both' ? ' · both years only' : pubYoYFilter === 'dropped' ? ` · dropped in ${selectedYear} only` : ''}</p>
           </div>
-          <select
-            aria-label="Filter top publishers by region"
-            value={pubRegionFilter}
-            onChange={(e) => setPubRegionFilter(e.target.value)}
-            className="h-8 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
-          >
-            <option value="all">
-              All Regions ({shownTopPublishers.length})
-            </option>
-            {comparison.regions.map((r) => (
-              <option key={r.region} value={r.region}>
-                {r.region}
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter top publishers by year-on-year status"
+              value={pubYoYFilter}
+              onChange={(e) => setPubYoYFilter(e.target.value as 'all' | 'both' | 'dropped')}
+              className="h-8 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
+            >
+              <option value="all">
+                All publishers ({filteredMergedPublishers.length})
               </option>
-            ))}
-          </select>
+              <option value="both">
+                Both years ({mergedBothYearsCount})
+              </option>
+              <option value="dropped">
+                Dropped in {selectedYear} ({mergedDroppedCount})
+              </option>
+            </select>
+            <select
+              aria-label="Filter top publishers by region"
+              value={pubRegionFilter}
+              onChange={(e) => setPubRegionFilter(e.target.value)}
+              className="h-8 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
+            >
+              <option value="all">
+                All Regions ({filteredMergedPublishers.length})
+              </option>
+              {comparison.regions.map((r) => (
+                <option key={r.region} value={r.region}>
+                  {r.region}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={handleExportPublishersCsv}
+              className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export Publishers
+            </button>
+          </div>
         </div>
 
         <div className="overflow-x-auto">
@@ -1147,6 +1244,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 <th className="py-2.5 px-3">Region &amp; Network</th>
                 <th className="py-2.5 px-3">Period</th>
                 <th className="py-2.5 px-3 text-right">Sales (USD)</th>
+                <th className="py-2.5 px-3 text-right">Change %</th>
                 <th className="py-2.5 px-3 text-right">Clicks</th>
                 <th className="py-2.5 px-3 text-right">Orders</th>
                 <th className="py-2.5 px-3 text-right">CR %</th>
@@ -1157,80 +1255,142 @@ export const EventsView: React.FC<EventsViewProps> = ({
               {shownTopPublishers.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={8}
+                    colSpan={9}
                     className="py-8 text-center text-sm text-slate-500"
                   >
                     No publisher sales data loaded for {selectedEvent.name}{' '}
-                    {periodTab === 'current' ? selectedYear : selectedYear - 1} yet. Once you sync daily or monthly data for
+                    {selectedYear} or {selectedYear - 1} yet. Once you sync daily or monthly data for
                     this event period, top publishers will rank here
                     automatically.
                   </td>
                 </tr>
               ) : (
-                shownTopPublishers.slice(0, publisherLimit).map((pub) => (
+                shownTopPublishers.slice(0, publisherLimit).map((row) => {
+                  const insight = row.current?.insight ?? row.prev?.insight;
+                  return (
                   <tr
-                    key={pub.uid}
+                    key={row.uid}
                     className="hover:bg-slate-50 transition-colors"
                   >
                     <td className="py-2.5 px-4 max-w-[240px]">
-                      {pub.insight ? (
+                      {insight ? (
                         <button
                           type="button"
-                          onClick={() => onInspectPublisher(pub.insight!)}
+                          onClick={() => onInspectPublisher(insight)}
                           className="font-medium text-slate-900 hover:text-blue-700 hover:underline truncate block max-w-full text-left cursor-pointer text-[13px]"
                         >
-                          {pub.publisherName}
+                          {row.publisherName}
                         </button>
                       ) : (
                         <span className="font-medium text-slate-900 truncate block max-w-full text-[13px]">
-                          {pub.publisherName}
+                          {row.publisherName}
                         </span>
                       )}
-                      {pub.publisherId && (
+                      {row.publisherId && (
                         <div className="text-[11px] text-slate-500 font-mono">
-                          ID {pub.publisherId}
+                          ID {row.publisherId}
+                        </div>
+                      )}
+                      {!row.current && row.prev && (
+                        <div className="mt-0.5">
+                          <span className="inline-block px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 bg-amber-100 rounded">Dropped in {selectedYear}</span>
+                        </div>
+                      )}
+                      {row.current && !row.prev && (
+                        <div className="mt-0.5">
+                          <span className="inline-block px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800 bg-emerald-100 rounded">New in {selectedYear}</span>
                         </div>
                       )}
                     </td>
                     <td className="py-2.5 px-3 whitespace-nowrap text-slate-700 font-medium">
-                      {pub.network} {pub.region}
+                      {row.network} {row.region}
                     </td>
                     <td className="py-2.5 px-3 whitespace-nowrap">
-                      <span
+                      <div
                         className={
-                          pub.source === 'daily'
+                          row.current?.source === 'daily'
                             ? 'text-emerald-700 font-medium'
+                            : 'text-slate-700 font-medium'
+                        }
+                      >
+                        {row.current ? publisherPeriodLabel(row.current) : '—'}
+                      </div>
+                      <div
+                        className={
+                          row.prev?.source === 'daily'
+                            ? 'text-emerald-700'
                             : 'text-slate-500'
                         }
                       >
-                        {periodTab === 'current' ? publisherPeriodLabel(pub) : prevPublisherPeriodLabel(pub)}
-                      </span>
+                        {row.prev ? prevPublisherPeriodLabel(row.prev) : '—'}
+                      </div>
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                       <div className="font-semibold text-slate-900">
-                        {formatUsd(pub.usdRevenue)}
+                        {row.current ? formatUsd(row.current.usdRevenue) : '—'}
                       </div>
-                      {pub.currency !== '$' && (
+                      {row.current && row.current.currency !== '$' && (
                         <div className="text-[11px] text-slate-500">
-                          {formatCurrency(pub.localRevenue, pub.currency)}
+                          {formatCurrency(row.current.localRevenue, row.current.currency)}
+                        </div>
+                      )}
+                      <div className="text-slate-700 mt-1">
+                        {row.prev ? formatUsd(row.prev.usdRevenue) : '—'}
+                      </div>
+                      {row.prev && row.prev.currency !== '$' && (
+                        <div className="text-[11px] text-slate-500">
+                          {formatCurrency(row.prev.localRevenue, row.prev.currency)}
                         </div>
                       )}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
-                      {formatInt(pub.clicks)}
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                      {row.salesChangePct === null ? (
+                        <span className="text-slate-400">—</span>
+                      ) : (
+                        <span
+                          className={
+                            row.salesChangePct < 0
+                              ? 'font-semibold text-red-600'
+                              : row.salesChangePct > 0
+                                ? 'font-semibold text-emerald-700'
+                                : 'text-slate-600'
+                          }
+                        >
+                          {row.salesChangePct >= 0 ? '+' : ''}{row.salesChangePct.toFixed(1)}%
+                        </span>
+                      )}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-900">
-                      {formatInt(pub.orders)}
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                      <div className="font-medium text-slate-900">
+                        {row.current ? formatInt(row.current.clicks) : '—'}
+                      </div>
+                      <div className="text-slate-500">
+                        {row.prev ? formatInt(row.prev.clicks) : '—'}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                      <div className="font-medium text-slate-900">
+                        {row.current ? formatInt(row.current.orders) : '—'}
+                      </div>
+                      <div className="text-slate-500">
+                        {row.prev ? formatInt(row.prev.orders) : '—'}
+                      </div>
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600">
-                      <span>{pub.conversionRate.toFixed(2)}%</span>
-                      {pub.conversionRate > 20 && pub.clicks < 100 && <div className="text-[10px] font-semibold text-amber-700">Small sample — check</div>}
+                      <div>
+                        <span>{row.current ? `${row.current.conversionRate.toFixed(2)}%` : '—'}</span>
+                        {row.current && row.current.conversionRate > 20 && row.current.clicks < 100 && <div className="text-[10px] font-semibold text-amber-700">Small sample — check</div>}
+                      </div>
+                      <div>
+                        <span>{row.prev ? `${row.prev.conversionRate.toFixed(2)}%` : '—'}</span>
+                        {row.prev && row.prev.conversionRate > 20 && row.prev.clicks < 100 && <div className="text-[10px] font-semibold text-amber-700">Small sample — check</div>}
+                      </div>
                     </td>
                     <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                      {pub.insight ? (
+                      {insight ? (
                         <button
                           type="button"
-                          onClick={() => onOpenOutreach(pub.insight!)}
+                          onClick={() => onOpenOutreach(insight)}
                           className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md cursor-pointer"
                         >
                           <Mail className="w-3.5 h-3.5" />
@@ -1241,7 +1401,8 @@ export const EventsView: React.FC<EventsViewProps> = ({
                       )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
