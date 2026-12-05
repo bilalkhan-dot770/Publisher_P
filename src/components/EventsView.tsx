@@ -23,6 +23,8 @@ import { EventsPlannerPanel } from './EventsPlannerPanel';
 import { parseCsvText, parseDailyTabRows, parseJoinDateMonth } from '../services/sheetsApi';
 import {
   BUILTIN_SPECIAL_EVENTS,
+  BestRegionEventRow,
+  buildBestRegionPerEvent,
   buildEventRegionComparison,
   CustomEventStored,
   EventDateOverrides,
@@ -205,6 +207,60 @@ export const EventsView: React.FC<EventsViewProps> = ({
     return 'exact';
   });
 
+  // Best Region per Event table: which region runs best on each event.
+  // Year A is the main year, Year B (optional) is the comparison year.
+  const [bestYearA, setBestYearA] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(EVENTS_VIEW_STORAGE_KEY);
+      if (raw) {
+        const y = Number((JSON.parse(raw) as { bestYearA?: unknown }).bestYearA);
+        if (
+          [currentYear + 1, currentYear, currentYear - 1, currentYear - 2].includes(y)
+        ) {
+          return y;
+        }
+      }
+    } catch {
+      // ignore corrupt storage
+    }
+    return currentYear;
+  });
+  const [bestYearB, setBestYearB] = useState<number | null>(() => {
+    try {
+      const raw = localStorage.getItem(EVENTS_VIEW_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { bestYearB?: unknown };
+        if (parsed.bestYearB === null || parsed.bestYearB === 'none') return null;
+        const y = Number(parsed.bestYearB);
+        if (
+          [currentYear + 1, currentYear, currentYear - 1, currentYear - 2].includes(y)
+        ) {
+          return y;
+        }
+      }
+    } catch {
+      // ignore corrupt storage
+    }
+    const fallback = bestYearA - 1;
+    return [currentYear + 1, currentYear, currentYear - 1, currentYear - 2].includes(fallback)
+      ? fallback
+      : null;
+  });
+  const [bestRegionFilter, setBestRegionFilter] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem(EVENTS_VIEW_STORAGE_KEY);
+      if (raw) {
+        const r = String(
+          (JSON.parse(raw) as { bestRegionFilter?: unknown }).bestRegionFilter || 'all'
+        );
+        if (r) return r;
+      }
+    } catch {
+      // ignore corrupt storage
+    }
+    return 'all';
+  });
+
   // Persist the view selection so it survives leaving the tab.
   useEffect(() => {
     try {
@@ -214,12 +270,15 @@ export const EventsView: React.FC<EventsViewProps> = ({
           eventId: selectedEventId,
           year: selectedYear,
           scope,
+          bestYearA,
+          bestYearB,
+          bestRegionFilter,
         })
       );
     } catch {
       // ignore storage failures
     }
-  }, [selectedEventId, selectedYear, scope]);
+  }, [selectedEventId, selectedYear, scope, bestYearA, bestYearB, bestRegionFilter]);
   const [pubRegionFilter, setPubRegionFilter] = useState<string>('all');
   // Top Publishers YoY view: 'all' = every publisher (current-year sales
   // first, dropped publishers at the bottom), 'both' = sales in both
@@ -473,6 +532,78 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const shownAovUsd = shownBestRegionMetrics?.aovUsd ?? 0;
   const shownEpcUsd = shownBestRegionMetrics?.epcUsd ?? 0;
   const shownRoas = shownBestRegionMetrics?.roas ?? null;
+
+  // ---- Best Region per Event table ----
+  // Years the table shows: Year A plus Year B when one is picked (and it
+  // differs from Year A). Later year first, so years[0] is the main year.
+  const bestYears = useMemo(() => {
+    if (bestYearB !== null && bestYearB !== bestYearA) {
+      return [bestYearA, bestYearB].sort((a, b) => b - a);
+    }
+    return [bestYearA];
+  }, [bestYearA, bestYearB]);
+
+  const bestPerEvent = useMemo(() => {
+    return buildBestRegionPerEvent({
+      sheets,
+      manualDailyRows,
+      events: allEvents,
+      years: bestYears,
+      scope,
+      overrides: dateOverrides,
+      fxRates,
+    });
+  }, [sheets, manualDailyRows, allEvents, bestYears, scope, dateOverrides, fxRates]);
+
+  const bestRegionsList = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of sheets) {
+      if (s.region) set.add(s.region.trim());
+    }
+    return [...set].sort();
+  }, [sheets]);
+
+  // A stored region filter can go stale (region renamed); fall back to all.
+  const effectiveBestRegion =
+    bestRegionFilter === 'all' || bestRegionsList.includes(bestRegionFilter)
+      ? bestRegionFilter
+      : 'all';
+
+  // Best region for one event row. With two years selected it is the
+  // region whose sales grew most between those two years (regions with no
+  // sales in the earlier year cannot have a growth %); with one year it is
+  // the highest-selling region, compared in USD so different currencies
+  // rank fairly. Returns null when no region has sales at all.
+  const bestForEvent = (row: BestRegionEventRow): {
+    region: string;
+    changePct: number | null;
+    usdRevenue: number;
+  } | null => {
+    const y1 = row.years[0];
+    const y2 = row.years[1];
+    if (!y1) return null;
+    const regs =
+      effectiveBestRegion === 'all'
+        ? y1.regions
+        : y1.regions.filter((r) => r.region === effectiveBestRegion);
+    const withData = regs.filter((r) => r.usdRevenue > 0);
+    if (withData.length === 0) return null;
+    if (y2) {
+      let best: { region: string; changePct: number; usdRevenue: number } | null = null;
+      for (const r of withData) {
+        const prevUsd =
+          y2.regions.find((p) => p.region === r.region)?.usdRevenue ?? 0;
+        if (prevUsd <= 0) continue;
+        const changePct = ((r.usdRevenue - prevUsd) / prevUsd) * 100;
+        if (!best || changePct > best.changePct) {
+          best = { region: r.region, changePct, usdRevenue: r.usdRevenue };
+        }
+      }
+      if (best) return best;
+    }
+    const top = [...withData].sort((a, b) => b.usdRevenue - a.usdRevenue)[0];
+    return { region: top.region, changePct: null, usdRevenue: top.usdRevenue };
+  };
 
   const toggleSort = (key: RegionSortKey) => {
     if (sortKey === key) {
@@ -763,6 +894,115 @@ export const EventsView: React.FC<EventsViewProps> = ({
     const a = document.createElement('a');
     a.href = url;
     a.download = `event-${selectedEvent.id}-${selectedYear}-publishers-yoy.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportBestCsv = () => {
+    const y1 = bestYears[0];
+    const y2 = bestYears[1];
+    const headers =
+      effectiveBestRegion === 'all'
+        ? [
+            'Event',
+            'Best Region',
+            y2 ? `Best Change % (${y1} vs ${y2})` : `Best Sales ${y1} (USD)`,
+            ...bestRegionsList.flatMap((r) => [
+              `${r} Sales ${y1} (Local)`,
+              `${r} Currency`,
+              ...(y2 ? [`${r} Sales ${y2} (Local)`, `${r} Change %`] : []),
+            ]),
+          ]
+        : [
+            'Event',
+            'Region',
+            `Sales ${y1} (Local)`,
+            'Currency',
+            ...(y2
+              ? [
+                  `Sales ${y2} (Local)`,
+                  'Change %',
+                  `Orders ${y1}`,
+                  `Orders ${y2}`,
+                  `Clicks ${y1}`,
+                  `Clicks ${y2}`,
+                ]
+              : [`Orders ${y1}`, `Clicks ${y1}`]),
+          ];
+    const rows = bestPerEvent.map((row) => {
+      const best = bestForEvent(row);
+      if (effectiveBestRegion === 'all') {
+        const cells: string[] = [
+          row.eventName,
+          best?.region ?? '',
+          best
+            ? best.changePct !== null
+              ? `${best.changePct.toFixed(1)}%`
+              : best.usdRevenue.toFixed(2)
+            : '',
+        ];
+        for (const region of bestRegionsList) {
+          const m1 = row.years[0].regions.find((r) => r.region === region);
+          const m2 = y2
+            ? row.years[1].regions.find((r) => r.region === region)
+            : undefined;
+          cells.push(
+            m1 && m1.usdRevenue > 0 ? m1.localRevenue.toFixed(2) : '',
+            m1 ? m1.currency : ''
+          );
+          if (y2) {
+            const change =
+              m1 && m2 && m2.usdRevenue > 0 && m1.usdRevenue > 0
+                ? ((m1.usdRevenue - m2.usdRevenue) / m2.usdRevenue) * 100
+                : null;
+            cells.push(
+              m2 && m2.usdRevenue > 0 ? m2.localRevenue.toFixed(2) : '',
+              change !== null ? `${change.toFixed(1)}%` : ''
+            );
+          }
+        }
+        return cells;
+      }
+      const m1 = row.years[0].regions.find(
+        (r) => r.region === effectiveBestRegion
+      );
+      const m2 = y2
+        ? row.years[1].regions.find((r) => r.region === effectiveBestRegion)
+        : undefined;
+      const change =
+        m1 && m2 && m2.usdRevenue > 0 && m1.usdRevenue > 0
+          ? ((m1.usdRevenue - m2.usdRevenue) / m2.usdRevenue) * 100
+          : null;
+      return [
+        row.eventName,
+        effectiveBestRegion,
+        m1 && m1.usdRevenue > 0 ? m1.localRevenue.toFixed(2) : '',
+        m1 ? m1.currency : '',
+        ...(y2
+          ? [
+              m2 && m2.usdRevenue > 0 ? m2.localRevenue.toFixed(2) : '',
+              change !== null ? `${change.toFixed(1)}%` : '',
+              String(m1 ? Math.round(m1.orders) : 0),
+              String(m2 ? Math.round(m2.orders) : 0),
+              String(m1 ? Math.round(m1.clicks) : 0),
+              String(m2 ? Math.round(m2.clicks) : 0),
+            ]
+          : [
+              String(m1 ? Math.round(m1.orders) : 0),
+              String(m1 ? Math.round(m1.clicks) : 0),
+            ]),
+      ];
+    });
+    const csv = [headers, ...rows]
+      .map((r) =>
+        r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')
+      )
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `event-best-region-per-event-${y1}${y2 ? `-vs-${y2}` : ''}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1266,6 +1506,193 @@ export const EventsView: React.FC<EventsViewProps> = ({
         </div>
       </div>
 
+      {/* Best Region per Event — which region runs best on each event */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              Best Region per Event — {bestYears[0]}{bestYears[1] ? ` vs ${bestYears[1]}` : ''}
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Every event, every region. Pick one year or two — and one region or all.
+              {bestYears[1]
+                ? ` Each region cell shows ${bestYears[0]} sales on top, ${bestYears[1]} below, then the change between them. The best region is the one whose sales grew most between the two years.`
+                : ' The best region is the highest-selling region for that event. Sales are shown in native currency per region.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 text-xs text-slate-600">
+              <span className="font-medium">Year</span>
+              <select
+                aria-label="Best table first year"
+                value={bestYearA}
+                onChange={(e) => setBestYearA(Number(e.target.value))}
+                className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-mono font-medium cursor-pointer"
+              >
+                {yearOptions.map((y) => (
+                  <option key={y} value={y}>{y}</option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5 text-xs text-slate-600">
+              <span className="font-medium">Compare with</span>
+              <select
+                aria-label="Best table second year"
+                value={bestYearB === null ? 'none' : bestYearB}
+                onChange={(e) => setBestYearB(e.target.value === 'none' ? null : Number(e.target.value))}
+                className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-mono font-medium cursor-pointer"
+              >
+                <option value="none">Single year</option>
+                {yearOptions.filter((y) => y !== bestYearA).map((y) => (
+                  <option key={y} value={y}>{y}</option>
+                ))}
+              </select>
+            </label>
+            <label className="flex items-center gap-1.5 text-xs text-slate-600">
+              <span className="font-medium">Region</span>
+              <select
+                aria-label="Best table region filter"
+                value={effectiveBestRegion}
+                onChange={(e) => setBestRegionFilter(e.target.value)}
+                className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
+              >
+                <option value="all">All regions</option>
+                {bestRegionsList.map((r) => (
+                  <option key={r} value={r}>{r}</option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={handleExportBestCsv}
+              className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 hover:bg-slate-100 rounded-lg cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                <th className="py-2.5 px-4 whitespace-nowrap">Event</th>
+                {effectiveBestRegion === 'all' && (
+                  <th className="py-2.5 px-3 whitespace-nowrap">Best region</th>
+                )}
+                {effectiveBestRegion === 'all' ? (
+                  bestRegionsList.map((region) => (
+                    <th key={region} className="py-2.5 px-3 text-right whitespace-nowrap">{region} · Sales</th>
+                  ))
+                ) : (
+                  <>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Sales</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Change %</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Orders</th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Clicks</th>
+                  </>
+                )}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-xs">
+              {bestPerEvent.map((row) => {
+                const best = bestForEvent(row);
+                const y1 = row.years[0];
+                const y2 = row.years[1];
+                const single = effectiveBestRegion !== 'all'
+                  ? y1.regions.find((r) => r.region === effectiveBestRegion)
+                  : undefined;
+                const singlePrev = y2?.regions.find((r) => r.region === effectiveBestRegion);
+                const singleChange = single && singlePrev && singlePrev.usdRevenue > 0 && single.usdRevenue > 0
+                  ? ((single.usdRevenue - singlePrev.usdRevenue) / singlePrev.usdRevenue) * 100
+                  : null;
+                return (
+                  <tr key={row.eventId} className="hover:bg-slate-50 transition-colors">
+                    <td className="py-2.5 px-4 whitespace-nowrap">
+                      <span className="font-semibold text-slate-900 text-[13px]">{row.eventName}</span>
+                      <div className="text-[11px] text-slate-500">{row.category}</div>
+                    </td>
+                    {effectiveBestRegion === 'all' && (
+                      <td className="py-2.5 px-3 whitespace-nowrap">
+                        {best ? (
+                          <>
+                            <span className="inline-block px-1.5 py-0.5 text-[11px] font-semibold text-emerald-800 bg-emerald-100 rounded">{best.region}</span>
+                            <div className="text-[11px] text-slate-600 font-mono tabular-nums mt-0.5">
+                              {best.changePct !== null
+                                ? `${best.changePct >= 0 ? '+' : ''}${best.changePct.toFixed(1)}%`
+                                : formatUsd(best.usdRevenue)}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                    )}
+                    {effectiveBestRegion === 'all' ? (
+                      bestRegionsList.map((region) => {
+                        const m1 = y1.regions.find((r) => r.region === region);
+                        const m2 = y2?.regions.find((r) => r.region === region);
+                        const hasData = (m1 && (m1.usdRevenue > 0 || m1.clicks > 0 || m1.orders > 0)) || (m2 && (m2.usdRevenue > 0 || m2.clicks > 0 || m2.orders > 0));
+                        const change = m1 && m2 && m2.usdRevenue > 0 && m1.usdRevenue > 0
+                          ? ((m1.usdRevenue - m2.usdRevenue) / m2.usdRevenue) * 100
+                          : null;
+                        const isBest = best !== null && best.region === region;
+                        return (
+                          <td key={region} className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${isBest ? 'bg-emerald-50' : ''}`}>
+                            {!hasData ? (
+                              <span className="text-slate-400">—</span>
+                            ) : (
+                              <>
+                                <div className="font-semibold text-slate-900">
+                                  {m1 && m1.usdRevenue > 0 ? formatCurrency(m1.localRevenue, m1.currency) : '—'}
+                                </div>
+                                {y2 && (
+                                  <div className="text-slate-500">
+                                    {m2 && m2.usdRevenue > 0 ? formatCurrency(m2.localRevenue, m2.currency) : '—'}
+                                  </div>
+                                )}
+                                {y2 && (
+                                  <div>
+                                    {change !== null ? (
+                                      <span className={`font-semibold ${change >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>{change >= 0 ? '+' : ''}{change.toFixed(1)}%</span>
+                                    ) : (
+                                      <span className="text-slate-400">—</span>
+                                    )}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </td>
+                        );
+                      })
+                    ) : (
+                      <>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          <div className="font-semibold text-slate-900">{single && single.usdRevenue > 0 ? formatCurrency(single.localRevenue, single.currency) : '—'}</div>
+                          {y2 && (<div className="text-slate-500">{singlePrev && singlePrev.usdRevenue > 0 ? formatCurrency(singlePrev.localRevenue, singlePrev.currency) : '—'}</div>)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          {!y2 ? (<span className="text-slate-400">—</span>) : singleChange !== null ? (<span className={`font-semibold ${singleChange >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>{singleChange >= 0 ? '+' : ''}{singleChange.toFixed(1)}%</span>) : (<span className="text-slate-400">—</span>)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          <div className="font-medium text-slate-900">{single ? formatInt(single.orders) : '—'}</div>
+                          {y2 && (<div className="text-slate-500">{singlePrev ? formatInt(singlePrev.orders) : '—'}</div>)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                          <div className="font-medium text-slate-900">{single ? formatInt(single.clicks) : '—'}</div>
+                          {y2 && (<div className="text-slate-500">{singlePrev ? formatInt(singlePrev.clicks) : '—'}</div>)}
+                        </td>
+                      </>
+                    )}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {/* Top Event Publishers Across Regions — both years in every row */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
@@ -1734,3 +2161,4 @@ export const EventsView: React.FC<EventsViewProps> = ({
     </div>
   );
 };
+

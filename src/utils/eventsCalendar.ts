@@ -1019,3 +1019,61 @@ export function buildEventRegionComparison(params: {
     },
   };
 }
+
+
+// ---- Best Region per Event ----
+// One row per event with every region's figures for the selected year(s),
+// so the Events tab can answer "which region runs best on which event".
+// Each (event, year) pair reuses buildEventRegionComparison and keeps only
+// its region metrics (sales in USD + native currency, YoY vs year - 1).
+// The change BETWEEN two selected years is derived in the view from the
+// two years' USD sales, so it compares exactly the years the user picked.
+export interface BestRegionYearData {
+  year: number;
+  regions: EventRegionMetric[];
+  totalUsd: number;
+}
+
+export interface BestRegionEventRow {
+  eventId: string;
+  eventName: string;
+  category: string;
+  years: BestRegionYearData[];
+}
+
+export function buildBestRegionPerEvent(params: {
+  sheets: LinkedSheet[];
+  manualDailyRows: DailyPerformanceRow[];
+  events: SpecialEventDef[];
+  years: number[];
+  scope: EventScopeMode;
+  overrides: EventDateOverrides;
+  fxRates: FxRatesConfig;
+}): BestRegionEventRow[] {
+  const { sheets, manualDailyRows, events, years, scope, overrides, fxRates } =
+    params;
+  return events.map((eventDef) => ({
+    eventId: eventDef.id,
+    eventName: eventDef.name,
+    category: eventDef.category,
+    years: years.map((year) => {
+      // Top publishers are discarded here (insights: []), only the region
+      // metrics are kept.
+      const comparison = buildEventRegionComparison({
+        sheets,
+        insights: [],
+        manualDailyRows,
+        eventDef,
+        year,
+        scope,
+        overrides,
+        fxRates,
+      });
+      return {
+        year,
+        regions: comparison.regions,
+        totalUsd: comparison.totals.usdRevenue,
+      };
+    }),
+  }));
+}
