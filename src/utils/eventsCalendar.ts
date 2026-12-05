@@ -430,6 +430,7 @@ export interface EventRegionMetric {
   roas: number | null;
   sharePct: number;
   prevUsdRevenue: number;
+  prevUsdCommission: number;
   yoyPct: number | null;
   prevOrders: number;
   prevClicks: number;
@@ -578,6 +579,9 @@ export function buildEventRegionComparison(params: {
     prevUsdRevenue: number;
     yoyPct: number | null;
     usdCommission: number;
+    prevUsdCommission: number;
+    prevClicks: number;
+    prevOrders: number;
     clicks: number;
     orders: number;
     conversionRate: number;
@@ -655,6 +659,7 @@ export function buildEventRegionComparison(params: {
     let curSource: EventDataSource = 'no_data';
 
     let prevUsdRevenue = 0;
+    let prevUsdCommission = 0;
     let prevOrders = 0;
     let prevClicks = 0;
     let prevSource: EventDataSource = 'no_data';
@@ -695,6 +700,7 @@ export function buildEventRegionComparison(params: {
       }
 
       prevUsdRevenue += prev.usdRevenue;
+      prevUsdCommission += prev.usdCommission;
       prevOrders += prev.orders;
       prevClicks += prev.clicks;
       if (
@@ -735,6 +741,7 @@ export function buildEventRegionComparison(params: {
       epcUsd,
       roas,
       prevUsdRevenue,
+      prevUsdCommission,
       yoyPct,
       prevOrders,
       prevClicks,
@@ -751,6 +758,9 @@ export function buildEventRegionComparison(params: {
     .sort((a, b) => b.usdRevenue - a.usdRevenue || a.region.localeCompare(b.region));
 
   const prevTotalUsd = regions.reduce((s, r) => s + r.prevUsdRevenue, 0);
+  const prevTotalCommission = regions.reduce((s, r) => s + r.prevUsdCommission, 0);
+  const prevTotalClicks = regions.reduce((s, r) => s + r.prevClicks, 0);
+  const prevTotalOrders = regions.reduce((s, r) => s + r.prevOrders, 0);
   const totalComm = regions.reduce((s, r) => s + r.usdCommission, 0);
   const totalClicks = regions.reduce((s, r) => s + r.clicks, 0);
   const totalOrders = regions.reduce((s, r) => s + r.orders, 0);
@@ -865,6 +875,9 @@ export function buildEventRegionComparison(params: {
           ? ((totalUsd - prevTotalUsd) / prevTotalUsd) * 100
           : null,
       usdCommission: totalComm,
+      prevUsdCommission: prevTotalCommission,
+      prevClicks: prevTotalClicks,
+      prevOrders: prevTotalOrders,
       clicks: totalClicks,
       orders: totalOrders,
       conversionRate: totalClicks > 0 ? (totalOrders / totalClicks) * 100 : 0,
