@@ -941,6 +941,8 @@ export default function App() {
             fxRates={fxRates}
             onInspectPublisher={handleInspectPublisher}
             onOpenOutreach={setActiveOutreachPub}
+            globalFilters={{ network: selectedNetwork, region: selectedRegion, sheetId: selectedSheetId, year: selectedYear, months: selectedMonths, sheetNames: sheets }}
+            onClearGlobalFilters={() => { setSelectedNetwork('all'); setSelectedRegion('all'); setSelectedSheetId('all'); setSelectedYear('all'); setSelectedMonths([]); }}
           />
         )}
 
