@@ -577,6 +577,32 @@ export const EventsView: React.FC<EventsViewProps> = ({
     return [bestYearA];
   }, [bestYearA, bestYearB]);
 
+  // Keep Year A the later (display-first) year: the table, its heading
+  // and every cell lead with bestYears[0], so the "Year" dropdown must
+  // hold that year and "Compare with" the earlier one. Without this the
+  // two dropdowns can read backwards (Year 2025, Compare 2026) while the
+  // table leads with 2026.
+  const setBestYearPair = (a: number, b: number | null) => {
+    if (b !== null && b > a) {
+      setBestYearA(b);
+      setBestYearB(a);
+    } else {
+      setBestYearA(a);
+      setBestYearB(b);
+    }
+  };
+
+  // One-time: pairs stored before this fix can read backwards (Year 2025,
+  // Compare 2026); swap once so Year is always the later year.
+  useEffect(() => {
+    if (bestYearB !== null && bestYearB > bestYearA) {
+      setBestYearA(bestYearB);
+      setBestYearB(bestYearA);
+    }
+    // Only on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const bestNetworksList = useMemo(() => {
     const set = new Set<string>();
     for (const s of sheets) {
@@ -918,8 +944,8 @@ export const EventsView: React.FC<EventsViewProps> = ({
       selectedEvent.name,
       `TOTAL (${shownTopPublishers.length} publishers)`,
       '',
-      'All',
-      '',
+      pubRegionFilter === 'all' ? 'All' : pubRegionFilter,
+      effectiveBestNetwork === 'all' ? '' : effectiveBestNetwork,
       currentPeriodLabel,
       publisherTotals.curUsd.toFixed(2),
       '',
@@ -1580,7 +1606,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               <select
                 aria-label="Best table first year"
                 value={bestYearA}
-                onChange={(e) => setBestYearA(Number(e.target.value))}
+                onChange={(e) => setBestYearPair(Number(e.target.value), bestYearB)}
                 className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-mono font-medium cursor-pointer"
               >
                 {yearOptions.map((y) => (
@@ -1593,7 +1619,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
               <select
                 aria-label="Best table second year"
                 value={bestYearB === null ? 'none' : bestYearB}
-                onChange={(e) => setBestYearB(e.target.value === 'none' ? null : Number(e.target.value))}
+                onChange={(e) => setBestYearPair(bestYearA, e.target.value === 'none' ? null : Number(e.target.value))}
                 className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-mono font-medium cursor-pointer"
               >
                 <option value="none">Single year</option>
@@ -1853,7 +1879,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     <span className="text-slate-900 text-[13px]">Total — {shownTopPublishers.length} publishers</span>
                     <div className="text-[11px] text-slate-500 font-normal">Sales in USD (regions use different currencies)</div>
                   </td>
-                  <td className="py-2.5 px-3 whitespace-nowrap text-slate-700">All regions</td>
+                  <td className="py-2.5 px-3 whitespace-nowrap text-slate-700">
+                    {pubRegionFilter === 'all' ? 'All regions' : pubRegionFilter}
+                    {effectiveBestNetwork !== 'all' ? ` · ${effectiveBestNetwork}` : ''}
+                  </td>
                   <td className="py-2.5 px-3 whitespace-nowrap">
                     <div className="text-slate-700 font-medium">{currentPeriodLabel}</div>
                     <div className="text-slate-500">{prevPeriodLabel}</div>
