@@ -1148,7 +1148,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
           >
             <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-900">
-                Add Custom Special Event
+                Create Custom Event
               </h3>
               <button
                 type="button"
