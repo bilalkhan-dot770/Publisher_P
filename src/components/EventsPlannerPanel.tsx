@@ -1,7 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
   CalendarDays,
-  CheckCircle2,
   Circle,
   Clock3,
   ListChecks,
@@ -189,7 +188,7 @@ export const EventsPlannerPanel: React.FC<EventsPlannerPanelProps> = ({
           </span>
           <button
             type="button"
-            onClick={() => setShowTaskForm((open) => !open)}
+            onClick={() => { setTaskEventId(selectedEventId); setShowTaskForm((open) => !open); }}
             className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-slate-900 text-white hover:bg-slate-800 font-medium"
           >
             <Plus className="w-3.5 h-3.5" />
