@@ -1191,7 +1191,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">Identify top converting partners for this event to send VIP vouchers, commission boosts, or thank-you outreach.</p>
             <p className="text-xs text-slate-500 mt-0.5">Each row shows {currentPeriodLabel} over {prevPeriodLabel} — compare both years to spot dropped or rising partners for outreach.</p>
-            <p className="text-xs text-slate-600 mt-1">Showing {Math.min(publisherLimit, shownTopPublishers.length)} of {shownTopPublishers.length} publishers · sorted by {selectedYear} sales (highest first){pubYoYFilter === 'both' ? ' · both years only' : pubYoYFilter === 'dropped' ? ` · dropped in ${selectedYear} only` : ''}</p>
+            <p className="text-xs text-slate-600 mt-1">Showing {Math.min(publisherLimit, shownTopPublishers.length)} of {shownTopPublishers.length} publishers · sorted by {pubYoYFilter === 'dropped' ? selectedYear - 1 : selectedYear} sales (highest first){pubYoYFilter === 'both' ? ' · both years only' : pubYoYFilter === 'dropped' ? ` · dropped in ${selectedYear} only` : ''}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <select
@@ -1243,7 +1243,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 <th className="py-2.5 px-4">Publisher</th>
                 <th className="py-2.5 px-3">Region &amp; Network</th>
                 <th className="py-2.5 px-3">Period</th>
-                <th className="py-2.5 px-3 text-right">Sales (USD)</th>
+                <th className="py-2.5 px-3 text-right">Sales</th>
                 <th className="py-2.5 px-3 text-right">Change %</th>
                 <th className="py-2.5 px-3 text-right">Clicks</th>
                 <th className="py-2.5 px-3 text-right">Orders</th>
@@ -1327,21 +1327,11 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                       <div className="font-semibold text-slate-900">
-                        {row.current ? formatUsd(row.current.usdRevenue) : '—'}
+                        {row.current ? formatCurrency(row.current.localRevenue, row.current.currency) : '—'}
                       </div>
-                      {row.current && row.current.currency !== '$' && (
-                        <div className="text-[11px] text-slate-500">
-                          {formatCurrency(row.current.localRevenue, row.current.currency)}
-                        </div>
-                      )}
                       <div className="text-slate-700 mt-1">
-                        {row.prev ? formatUsd(row.prev.usdRevenue) : '—'}
+                        {row.prev ? formatCurrency(row.prev.localRevenue, row.prev.currency) : '—'}
                       </div>
-                      {row.prev && row.prev.currency !== '$' && (
-                        <div className="text-[11px] text-slate-500">
-                          {formatCurrency(row.prev.localRevenue, row.prev.currency)}
-                        </div>
-                      )}
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                       {row.salesChangePct === null ? (
