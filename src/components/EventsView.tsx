@@ -228,6 +228,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const previousMonthLabel = new Date(`${resolveEventDateForRegion(selectedEvent, selectedYear - 1, 'US', dateOverrides).slice(0, 7)}-01T12:00:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   const isMonthBasis = scope === 'month' || comparison.regions.some((r) => r.dataSource === 'month_fallback');
   const basisHeadline = isMonthBasis ? `${eventMonthLabel} month total` : `${masterEventDate} (single day)`;
+  const invalidSavedOverride = Object.entries(dateOverrides[selectedEvent.id]?.[selectedYear] || {}).find(([, date]) => !date.startsWith(`${selectedYear}-`));
+  const persistedDateWarning = invalidSavedOverride
+    ? `A saved event date is outside ${selectedYear}. It has been ignored so your valid ${selectedYear} figures remain visible. Click Reset dates to restore the event's default date.`
+    : null;
   const publisherPeriodLabel = (pub: (typeof comparison.topPublishers)[number]) => { const regionDate = comparison.regions.find((r) => r.region === pub.region)?.eventDate || masterEventDate; return pub.source === 'daily' ? new Date(`${regionDate}T12:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : new Date(`${regionDate.slice(0, 7)}-01T12:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' }); };
 
   const toggleSort = (key: RegionSortKey) => {
@@ -696,7 +700,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
       <div className="text-xs text-slate-600">Best region: <strong>{bestRegion?.region || '—'}</strong> · CR {comparison.totals.conversionRate.toFixed(2)}% · AOV {formatUsd(comparison.totals.aovUsd)} · EPC {formatUsd(comparison.totals.epcUsd)} · ROAS {comparison.totals.roas === null ? '—' : `${comparison.totals.roas.toFixed(1)}x`}</div>
 
       {/* Data Mode Hint Banner */}
-      {dateWarning && <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">{dateWarning}</div>}
+      {(dateWarning || persistedDateWarning) && <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">{dateWarning || persistedDateWarning}</div>}
       <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
         <span>
           <strong className="text-slate-800">How Event Tracking Reads Your Data:</strong>{' '}
