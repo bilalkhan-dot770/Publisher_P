@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download } from 'lucide-react';
-import { LinkedSheet, MonthlySummaryRow } from '../types/affiliate';
+import { FxRatesConfig, LinkedSheet, MonthlySummaryRow } from '../types/affiliate';
 import { formatCurrency, formatInt } from '../utils/analyzer';
+import { DEFAULT_FX_RATES, getRateToUsd } from './UsdSummaryView';
 import {
   MonthlyNewPublishersGroup,
   NewJoinedPublisher,
@@ -18,6 +19,9 @@ interface MonthlyTrendsViewProps {
     countByMonth: Map<string, number>;
   };
   customEmails?: Record<string, string>;
+  /** FX rates used to convert every sheet's money figures to USD. When
+      omitted, the app's default rates are used. */
+  fxRates?: FxRatesConfig;
 }
 
 const MONTH_NAMES = [
@@ -35,22 +39,36 @@ const MONTH_NAMES = [
   'December',
 ];
 
-function aggregateSummary(sheets: LinkedSheet[]): MonthlySummaryRow[] {
+// Money figures are converted to USD per sheet currency before summing,
+// so this page agrees with the Events page and the USD Sales tab (which
+// both convert with the same rates). Summing raw local amounts used to mix
+// EUR + USD + GBP etc. into one meaningless total.
+function aggregateSummary(
+  sheets: LinkedSheet[],
+  fxRates: FxRatesConfig
+): MonthlySummaryRow[] {
   const map = new Map<string, MonthlySummaryRow>();
   for (const s of sheets) {
+    const rate = getRateToUsd(s.currency, fxRates);
     for (const r of s.summaryRows) {
       const cur = map.get(r.monthKey);
       if (!cur) {
-        map.set(r.monthKey, { ...r });
+        map.set(r.monthKey, {
+          ...r,
+          totalRevenue: r.totalRevenue * rate,
+          totalCommission: r.totalCommission * rate,
+          newPublishersRevenue: r.newPublishersRevenue * rate,
+          oldPublishersRevenue: r.oldPublishersRevenue * rate,
+        });
       } else {
-        cur.totalRevenue += r.totalRevenue;
-        cur.totalCommission += r.totalCommission;
+        cur.totalRevenue += r.totalRevenue * rate;
+        cur.totalCommission += r.totalCommission * rate;
         cur.totalClicks += r.totalClicks;
         cur.transactions += r.transactions;
         cur.publishersListed += r.publishersListed;
         cur.publishersWithSales += r.publishersWithSales;
-        cur.newPublishersRevenue += r.newPublishersRevenue;
-        cur.oldPublishersRevenue += r.oldPublishersRevenue;
+        cur.newPublishersRevenue += r.newPublishersRevenue * rate;
+        cur.oldPublishersRevenue += r.oldPublishersRevenue * rate;
         cur.newPublishersWithSales += r.newPublishersWithSales;
         cur.oldPublishersWithSales += r.oldPublishersWithSales;
       }
@@ -89,14 +107,19 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
   onChangeMonth,
   joinedPublishersData,
   customEmails = {},
+  fxRates = DEFAULT_FX_RATES,
 }) => {
-  const currency = sheets[0]?.currency || '$';
+  // All aggregated money on this page is USD (see aggregateSummary).
+  const currency = '$';
   const [joinMonthFilter, setJoinMonthFilter] = useState<string>('all');
 
-  const rows = useMemo(() => aggregateSummary(sheets), [sheets]);
+  const rows = useMemo(
+    () => aggregateSummary(sheets, fxRates),
+    [sheets, fxRates]
+  );
   const fullYearRows = useMemo(
-    () => aggregateSummary(allYearSheets || sheets),
-    [allYearSheets, sheets]
+    () => aggregateSummary(allYearSheets || sheets, fxRates),
+    [allYearSheets, sheets, fxRates]
   );
 
   const availableYears = useMemo(() => {
@@ -359,7 +382,7 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Combined month-over-month totals across {sheets.length} selected
-              tracker sheet(s) · Click any month row to focus
+              tracker sheet(s) · All money in USD · Click any month row to focus
             </p>
           </div>
           <div className="text-xs text-slate-500 font-mono tabular-nums">
@@ -372,8 +395,8 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
                 <th className="py-2.5 px-4">Month</th>
-                <th className="py-2.5 px-3 text-right">Sales (Revenue)</th>
-                <th className="py-2.5 px-3 text-right">Pub Payout (Comm.)</th>
+                <th className="py-2.5 px-3 text-right">Sales (Revenue, USD)</th>
+                <th className="py-2.5 px-3 text-right">Pub Payout (Comm., USD)</th>
                 <th className="py-2.5 px-3 text-right">Clicks</th>
                 <th className="py-2.5 px-3 text-right">Orders</th>
                 <th className="py-2.5 px-3 text-right">CR %</th>

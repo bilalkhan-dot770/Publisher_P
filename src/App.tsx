@@ -931,6 +931,7 @@ export default function App() {
             onChangeMonth={handleSelectSingleMonth}
             joinedPublishersData={joinedPublishersData}
             customEmails={customEmails}
+            fxRates={fxRates}
           />
         )}
 

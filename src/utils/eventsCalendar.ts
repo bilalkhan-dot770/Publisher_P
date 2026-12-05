@@ -473,10 +473,14 @@ function aggregateSheetForDate(
   scope: EventScopeMode,
   windowBefore: number,
   windowAfter: number,
-  fxRates: FxRatesConfig
+  fxRates: FxRatesConfig,
+  // Month key to use for the monthly fallback when it differs from the
+  // target date's month (prior-year fallback: same calendar month as the
+  // current event month in year - 1). Daily matching always uses targetIso.
+  fallbackMonthKey?: string
 ): AggBucket {
   const rate = getRateToUsd(sheet.currency, fxRates);
-  const monthKey = targetIso.slice(0, 7);
+  const monthKey = fallbackMonthKey ?? targetIso.slice(0, 7);
 
   if (scope !== 'month' && dailyRows.length > 0) {
     const allowedDates =
@@ -576,6 +580,7 @@ export function buildEventRegionComparison(params: {
 }): {
   regions: EventRegionMetric[];
   topPublishers: EventTopPublisher[];
+  prevTopPublishers: EventTopPublisher[];
   totals: {
     usdRevenue: number;
     prevUsdRevenue: number;
@@ -652,6 +657,16 @@ export function buildEventRegionComparison(params: {
         ? addDaysIso(eventDate, eventDef.windowAfterDays)
         : eventDate;
 
+    // Prior-year month fallback: the prior-year event date can fall in a
+    // different calendar month than the current event month (Cyber Monday
+    // 2026 is 30 Nov 2026 but Cyber Monday 2025 was 1 Dec 2025). When there
+    // are no daily rows for the exact prior-year date/window, the monthly
+    // fallback must read the SAME calendar month as the current event month
+    // in year - 1 (e.g. November 2025), never the prior-year event date's
+    // month (December 2025 has no data). Exact-date/window aggregation with
+    // real daily rows is unaffected — only the month fallback is redirected.
+    const prevFallbackMonthKey = `${year - 1}-${eventDate.slice(5, 7)}`;
+
     let localRevenue = 0;
     let usdRevenue = 0;
     let usdCommission = 0;
@@ -684,7 +699,8 @@ export function buildEventRegionComparison(params: {
         scope,
         eventDef.windowBeforeDays,
         eventDef.windowAfterDays,
-        fxRates
+        fxRates,
+        prevFallbackMonthKey
       );
 
       localRevenue += cur.localRevenue;
@@ -767,108 +783,131 @@ export function buildEventRegionComparison(params: {
   const totalClicks = regions.reduce((s, r) => s + r.clicks, 0);
   const totalOrders = regions.reduce((s, r) => s + r.orders, 0);
 
-  // Top Publishers for the event across regions
+  // Top Publishers for the event across regions, built per period so the
+  // prior-year tab can show that month's own publishers. The prior-year
+  // period uses the same month the prior-year figures were aggregated
+  // from: the exact prior-year event date for daily/window data,
+  // otherwise the same calendar month as the current event month in
+  // year - 1.
   const insightBySheetPub = new Map<string, PublisherInsight>();
   for (const ins of insights) {
     insightBySheetPub.set(`${ins.sheetId}::${ins.publisherName.toLowerCase().trim()}`, ins);
   }
 
-  const topPubMap = new Map<string, EventTopPublisher>();
+  const buildTopPublishers = (
+    period: 'current' | 'prev'
+  ): EventTopPublisher[] => {
+    const topPubMap = new Map<string, EventTopPublisher>();
 
-  for (const regMetric of regions) {
-    const regSheets = sheetsByRegion.get(regMetric.region) || [];
-    const allowedDates =
-      scope === 'window'
-        ? getWindowDatesSet(
-            regMetric.eventDate,
-            eventDef.windowBeforeDays,
-            eventDef.windowAfterDays
-          )
-        : new Set([regMetric.eventDate]);
-    const monthKey = regMetric.eventDate.slice(0, 7);
-
-    for (const s of regSheets) {
-      const rate = getRateToUsd(s.currency, fxRates);
-      const dailyPubs =
-        scope !== 'month'
-          ? (dailyBySheet.get(s.id) || []).filter(
-              (d) => d.publisherName && allowedDates.has(d.dateKey)
+    for (const regMetric of regions) {
+      if (period === 'prev' && regMetric.prevDataSource === 'no_data') continue;
+      const dateIso =
+        period === 'current'
+          ? regMetric.eventDate
+          : regMetric.prevYearEventDate;
+      const monthKey =
+        period === 'current'
+          ? regMetric.eventDate.slice(0, 7)
+          : regMetric.prevDataSource === 'month_fallback'
+            ? `${year - 1}-${regMetric.eventDate.slice(5, 7)}`
+            : regMetric.prevYearEventDate.slice(0, 7);
+      const regSheets = sheetsByRegion.get(regMetric.region) || [];
+      const allowedDates =
+        scope === 'window'
+          ? getWindowDatesSet(
+              dateIso,
+              eventDef.windowBeforeDays,
+              eventDef.windowAfterDays
             )
-          : [];
+          : new Set([dateIso]);
 
-      if (dailyPubs.length > 0) {
-        for (const d of dailyPubs) {
-          const pName = d.publisherName!;
-          const key = `${s.id}::${pName.toLowerCase().trim()}`;
-          const ins = insightBySheetPub.get(key);
-          const cur = topPubMap.get(key) || {
-            uid: ins?.uid || `${s.id}::evt::${d.publisherId || pName}`,
-            publisherName: pName,
-            publisherId: d.publisherId || ins?.publisherId,
-            region: regMetric.region,
-            network: s.network,
-            currency: s.currency,
-            localRevenue: 0,
-            usdRevenue: 0,
-            usdCommission: 0,
-            clicks: 0,
-            orders: 0,
-            conversionRate: 0,
-            source: 'daily' as const,
-            insight: ins,
-          };
-          cur.localRevenue += d.revenue;
-          cur.usdRevenue += d.revenue * rate;
-          cur.usdCommission += d.commission * rate;
-          cur.clicks += d.clicks;
-          cur.orders += d.transactions;
-          cur.conversionRate =
-            cur.clicks > 0 ? (cur.orders / cur.clicks) * 100 : 0;
-          topPubMap.set(key, cur);
-        }
-      } else {
-        // Fallback: publishers in that event month
-        for (const p of s.publisherRows) {
-          if (p.monthKey !== monthKey) continue;
-          if (p.revenue <= 0 && p.clicks <= 0 && p.transactions <= 0) continue;
-          const key = `${s.id}::${p.publisherName.toLowerCase().trim()}`;
-          const ins = insightBySheetPub.get(key);
-          const cur = topPubMap.get(key) || {
-            uid: ins?.uid || `${s.id}::${p.publisherKey}`,
-            publisherName: p.publisherName,
-            publisherId: p.publisherId || ins?.publisherId,
-            region: regMetric.region,
-            network: s.network,
-            currency: s.currency,
-            localRevenue: 0,
-            usdRevenue: 0,
-            usdCommission: 0,
-            clicks: 0,
-            orders: 0,
-            conversionRate: 0,
-            source: 'monthly' as const,
-            insight: ins,
-          };
-          cur.localRevenue += p.revenue;
-          cur.usdRevenue += p.revenue * rate;
-          cur.usdCommission += p.commission * rate;
-          cur.clicks += p.clicks;
-          cur.orders += p.transactions;
-          cur.conversionRate =
-            cur.clicks > 0 ? (cur.orders / cur.clicks) * 100 : 0;
-          topPubMap.set(key, cur);
+      for (const s of regSheets) {
+        const rate = getRateToUsd(s.currency, fxRates);
+        const dailyPubs =
+          scope !== 'month'
+            ? (dailyBySheet.get(s.id) || []).filter(
+                (d) => d.publisherName && allowedDates.has(d.dateKey)
+              )
+            : [];
+
+        if (dailyPubs.length > 0) {
+          for (const d of dailyPubs) {
+            const pName = d.publisherName!;
+            const key = `${s.id}::${pName.toLowerCase().trim()}`;
+            const ins = insightBySheetPub.get(key);
+            const cur = topPubMap.get(key) || {
+              uid: ins?.uid || `${s.id}::evt::${d.publisherId || pName}`,
+              publisherName: pName,
+              publisherId: d.publisherId || ins?.publisherId,
+              region: regMetric.region,
+              network: s.network,
+              currency: s.currency,
+              localRevenue: 0,
+              usdRevenue: 0,
+              usdCommission: 0,
+              clicks: 0,
+              orders: 0,
+              conversionRate: 0,
+              source: 'daily' as const,
+              insight: ins,
+            };
+            cur.localRevenue += d.revenue;
+            cur.usdRevenue += d.revenue * rate;
+            cur.usdCommission += d.commission * rate;
+            cur.clicks += d.clicks;
+            cur.orders += d.transactions;
+            cur.conversionRate =
+              cur.clicks > 0 ? (cur.orders / cur.clicks) * 100 : 0;
+            topPubMap.set(key, cur);
+          }
+        } else {
+          // Fallback: publishers in that event month
+          for (const p of s.publisherRows) {
+            if (p.monthKey !== monthKey) continue;
+            if (p.revenue <= 0 && p.clicks <= 0 && p.transactions <= 0) continue;
+            const key = `${s.id}::${p.publisherName.toLowerCase().trim()}`;
+            const ins = insightBySheetPub.get(key);
+            const cur = topPubMap.get(key) || {
+              uid: ins?.uid || `${s.id}::${p.publisherKey}`,
+              publisherName: p.publisherName,
+              publisherId: p.publisherId || ins?.publisherId,
+              region: regMetric.region,
+              network: s.network,
+              currency: s.currency,
+              localRevenue: 0,
+              usdRevenue: 0,
+              usdCommission: 0,
+              clicks: 0,
+              orders: 0,
+              conversionRate: 0,
+              source: 'monthly' as const,
+              insight: ins,
+            };
+            cur.localRevenue += p.revenue;
+            cur.usdRevenue += p.revenue * rate;
+            cur.usdCommission += p.commission * rate;
+            cur.clicks += p.clicks;
+            cur.orders += p.transactions;
+            cur.conversionRate =
+              cur.clicks > 0 ? (cur.orders / cur.clicks) * 100 : 0;
+            topPubMap.set(key, cur);
+          }
         }
       }
     }
-  }
 
-  const topPublishers = Array.from(topPubMap.values()).sort(
-    (a, b) => b.usdRevenue - a.usdRevenue || b.clicks - a.clicks
-  );
+    return Array.from(topPubMap.values()).sort(
+      (a, b) => b.usdRevenue - a.usdRevenue || b.clicks - a.clicks
+    );
+  };
+
+  const topPublishers = buildTopPublishers('current');
+  const prevTopPublishers = buildTopPublishers('prev');
 
   return {
     regions,
     topPublishers,
+    prevTopPublishers,
     totals: {
       usdRevenue: totalUsd,
       prevUsdRevenue: prevTotalUsd,

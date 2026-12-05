@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -60,6 +60,11 @@ type RegionSortKey =
   | 'epcUsd'
   | 'roas';
 
+// Persisted Events view state (selected event / year / comparison scope) so
+// leaving the tab and coming back restores the view instead of resetting to
+// the defaults. Separate from the date-overrides key.
+const EVENTS_VIEW_STORAGE_KEY = 'affiliatepulse_events_view_v1';
+
 function formatUsd(val: number): string {
   return `$${val.toLocaleString('en-US', {
     minimumFractionDigits: 2,
@@ -111,7 +116,22 @@ export const EventsView: React.FC<EventsViewProps> = ({
   onClearGlobalFilters,
 }) => {
   const currentYear = new Date().getFullYear();
-  const [selectedYear, setSelectedYear] = useState<number>(currentYear);
+  const [selectedYear, setSelectedYear] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(EVENTS_VIEW_STORAGE_KEY);
+      if (raw) {
+        const y = Number((JSON.parse(raw) as { year?: unknown }).year);
+        if (
+          [currentYear + 1, currentYear, currentYear - 1, currentYear - 2].includes(y)
+        ) {
+          return y;
+        }
+      }
+    } catch {
+      // ignore corrupt storage
+    }
+    return currentYear;
+  });
   const [customEvents, setCustomEvents] = useState<CustomEventStored[]>(() =>
     loadCustomEvents()
   );
@@ -129,15 +149,60 @@ export const EventsView: React.FC<EventsViewProps> = ({
     ];
   }, [customEvents]);
 
-  const [selectedEventId, setSelectedEventId] = useState<string>(() =>
-    getNearestEventId(BUILTIN_SPECIAL_EVENTS, currentYear)
-  );
-  const [scope, setScope] = useState<EventScopeMode>('exact');
+  const [selectedEventId, setSelectedEventId] = useState<string>(() => {
+    try {
+      const raw = localStorage.getItem(EVENTS_VIEW_STORAGE_KEY);
+      if (raw) {
+        const id = String(
+          (JSON.parse(raw) as { eventId?: unknown }).eventId || ''
+        );
+        const known = [
+          ...BUILTIN_SPECIAL_EVENTS,
+          ...loadCustomEvents().map(toEventDefFromCustom),
+        ];
+        if (id && known.some((e) => e.id === id)) return id;
+      }
+    } catch {
+      // ignore corrupt storage
+    }
+    return getNearestEventId(BUILTIN_SPECIAL_EVENTS, currentYear);
+  });
+  const [scope, setScope] = useState<EventScopeMode>(() => {
+    try {
+      const raw = localStorage.getItem(EVENTS_VIEW_STORAGE_KEY);
+      if (raw) {
+        const s = String((JSON.parse(raw) as { scope?: unknown }).scope || '');
+        if (s === 'exact' || s === 'window' || s === 'month') return s;
+      }
+    } catch {
+      // ignore corrupt storage
+    }
+    return 'exact';
+  });
+
+  // Persist the view selection so it survives leaving the tab.
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        EVENTS_VIEW_STORAGE_KEY,
+        JSON.stringify({
+          eventId: selectedEventId,
+          year: selectedYear,
+          scope,
+        })
+      );
+    } catch {
+      // ignore storage failures
+    }
+  }, [selectedEventId, selectedYear, scope]);
   const [pubRegionFilter, setPubRegionFilter] = useState<string>('all');
   const [sortKey, setSortKey] = useState<RegionSortKey>('usdRevenue');
   const [sortDesc, setSortDesc] = useState<boolean>(true);
   const [dateWarning, setDateWarning] = useState<string | null>(null);
   const [publisherLimit, setPublisherLimit] = useState(50);
+  // Which month the region table + top publishers show: the event month
+  // ('current') or the same month last year ('prev').
+  const [periodTab, setPeriodTab] = useState<'current' | 'prev'>('current');
 
   // Add Event modal state
   const [isAddEventOpen, setIsAddEventOpen] = useState(false);
@@ -226,7 +291,21 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const regionFilterLabel = globalFilters.region !== 'all' ? `${globalFilters.region} only (${globalFilters.sheetNames.filter((s) => s.region === globalFilters.region).map((s) => s.network).filter((v, i, a) => a.indexOf(v) === i).join(', ') || 'selected tracker'})` : selectedTracker ? `${selectedTracker.region} only (${selectedTracker.network} ${selectedTracker.name})` : globalFilters.network !== 'all' ? `all regions (${globalFilters.network} only)` : 'all regions';
   const globalFilterDetails = [globalFilters.network !== 'all' ? `${globalFilters.network} network` : '', globalFilters.sheetId !== 'all' ? `tracker: ${globalFilters.sheetNames.find((s) => s.id === globalFilters.sheetId)?.name || 'selected sheet'}` : '', globalFilters.year !== 'all' ? `global year: ${globalFilters.year}` : '', globalFilters.months.length > 0 ? `months: ${globalFilters.months.join(', ')}` : ''].filter(Boolean);
   const eventMonthLabel = new Date(`${masterEventDate.slice(0, 7)}-01T12:00:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-  const previousMonthLabel = new Date(`${resolveEventDateForRegion(selectedEvent, selectedYear - 1, 'US', dateOverrides).slice(0, 7)}-01T12:00:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  // Name the month the prior-year figures were actually compared against.
+  // When the comparison fell back to month totals (no daily rows for the
+  // exact prior-year date), the engine aggregates the SAME calendar month
+  // as the current event month in year - 1 — so the label must say that
+  // month (e.g. November 2025), not the prior-year event date's month
+  // (Cyber Monday 2025 fell on 1 Dec 2025, which has no data). Only when
+  // real daily rows exist for the exact prior-year date does the label use
+  // that date's month.
+  const prevHasExactData = comparison.regions.some(
+    (r) => r.prevDataSource === 'exact_date' || r.prevDataSource === 'event_window'
+  );
+  const previousMonthKey = prevHasExactData
+    ? resolveEventDateForRegion(selectedEvent, selectedYear - 1, 'US', dateOverrides).slice(0, 7)
+    : `${selectedYear - 1}-${masterEventDate.slice(5, 7)}`;
+  const previousMonthLabel = new Date(`${previousMonthKey}-01T12:00:00`).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
   const isMonthBasis = scope === 'month' || comparison.regions.some((r) => r.dataSource === 'month_fallback');
   const basisHeadline = isMonthBasis ? `${eventMonthLabel} month total` : `${masterEventDate} (single day)`;
   const invalidSavedOverride = Object.entries(dateOverrides[selectedEvent.id]?.[selectedYear] || {}).find(([, date]) => !date.startsWith(`${selectedYear}-`));
@@ -234,6 +313,99 @@ export const EventsView: React.FC<EventsViewProps> = ({
     ? `A saved event date is outside ${selectedYear}. It has been ignored so your valid ${selectedYear} figures remain visible. Click Reset dates to restore the event's default date.`
     : null;
   const publisherPeriodLabel = (pub: (typeof comparison.topPublishers)[number]) => { const regionDate = comparison.regions.find((r) => r.region === pub.region)?.eventDate || masterEventDate; return pub.source === 'daily' ? new Date(`${regionDate}T12:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : new Date(`${regionDate.slice(0, 7)}-01T12:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' }); };
+
+  // ---- Prior-year period (the "last year" tab) ----
+  const currentPeriodLabel = new Date(`${masterEventDate.slice(0, 7)}-01T12:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  const prevPeriodLabel = new Date(`${previousMonthKey}-01T12:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  const prevConversionRate = comparison.totals.prevClicks > 0 ? (comparison.totals.prevOrders / comparison.totals.prevClicks) * 100 : 0;
+  const prevAovUsd = comparison.totals.prevOrders > 0 ? comparison.totals.prevUsdRevenue / comparison.totals.prevOrders : 0;
+  const prevEpcUsd = comparison.totals.prevClicks > 0 ? comparison.totals.prevUsdRevenue / comparison.totals.prevClicks : 0;
+  const prevRoas = comparison.totals.prevUsdCommission > 0 ? comparison.totals.prevUsdRevenue / comparison.totals.prevUsdCommission : null;
+  const prevBestRegion = [...comparison.regions].sort((a, b) => b.prevUsdRevenue - a.prevUsdRevenue || a.region.localeCompare(b.region))[0] || null;
+  const prevSharePct = (reg: EventRegionMetric) => comparison.totals.prevUsdRevenue > 0 ? (reg.prevUsdRevenue / comparison.totals.prevUsdRevenue) * 100 : 0;
+  const prevRegionMonthKey = (reg: EventRegionMetric) => reg.prevDataSource === 'month_fallback' ? `${selectedYear - 1}-${reg.eventDate.slice(5, 7)}` : reg.prevYearEventDate.slice(0, 7);
+  const prevPublisherPeriodLabel = (pub: (typeof comparison.prevTopPublishers)[number]) => {
+    const reg = comparison.regions.find((r) => r.region === pub.region);
+    const prevMonth = reg ? prevRegionMonthKey(reg) : previousMonthKey;
+    return pub.source === 'daily'
+      ? new Date(`${reg?.prevYearEventDate || masterEventDate}T12:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+      : new Date(`${prevMonth}-01T12:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  };
+  const filteredPrevTopPublishers = useMemo(() => {
+    if (pubRegionFilter === 'all') return comparison.prevTopPublishers;
+    return comparison.prevTopPublishers.filter((p) => p.region === pubRegionFilter);
+  }, [comparison.prevTopPublishers, pubRegionFilter]);
+  const shownTopPublishers = periodTab === 'current' ? filteredTopPublishers : filteredPrevTopPublishers;
+  const prevSortValue = (reg: EventRegionMetric, key: RegionSortKey): number => {
+    switch (key) {
+      case 'usdRevenue':
+      case 'prevUsdRevenue':
+      case 'yoyPct':
+        return reg.prevUsdRevenue;
+      case 'orders':
+        return reg.prevOrders;
+      case 'clicks':
+        return reg.prevClicks;
+      case 'conversionRate':
+        return reg.prevClicks > 0 ? (reg.prevOrders / reg.prevClicks) * 100 : 0;
+      case 'aovUsd':
+        return reg.prevOrders > 0 ? reg.prevUsdRevenue / reg.prevOrders : 0;
+      case 'epcUsd':
+        return reg.prevClicks > 0 ? reg.prevUsdRevenue / reg.prevClicks : 0;
+      case 'roas':
+        return reg.prevUsdCommission > 0 ? reg.prevUsdRevenue / reg.prevUsdCommission : -999999;
+    }
+  };
+  const sortedPrevRegions = useMemo(() => {
+    const mult = sortDesc ? -1 : 1;
+    return [...comparison.regions].sort((a, b) => {
+      const va = prevSortValue(a, sortKey);
+      const vb = prevSortValue(b, sortKey);
+      if (va !== vb) return (va - vb) * mult;
+      return a.region.localeCompare(b.region);
+    });
+  }, [comparison.regions, sortKey, sortDesc]);
+  const displayRegions = periodTab === 'current' ? sortedRegions : sortedPrevRegions;
+
+  // Values for the active period tab. In the "last year" tab every figure
+  // comes from the prior-year aggregation (prev* fields); the current-year
+  // tab returns the region unchanged.
+  const displayReg = (origReg: EventRegionMetric): EventRegionMetric => {
+    if (periodTab === 'current') return origReg;
+    return {
+      ...origReg,
+      usdRevenue: origReg.prevUsdRevenue,
+      clicks: origReg.prevClicks,
+      orders: origReg.prevOrders,
+      conversionRate:
+        origReg.prevClicks > 0
+          ? (origReg.prevOrders / origReg.prevClicks) * 100
+          : 0,
+      aovUsd:
+        origReg.prevOrders > 0
+          ? origReg.prevUsdRevenue / origReg.prevOrders
+          : 0,
+      epcUsd:
+        origReg.prevClicks > 0
+          ? origReg.prevUsdRevenue / origReg.prevClicks
+          : 0,
+      usdCommission: origReg.prevUsdCommission,
+      roas:
+        origReg.prevUsdCommission > 0
+          ? origReg.prevUsdRevenue / origReg.prevUsdCommission
+          : null,
+      sharePct: prevSharePct(origReg),
+      dataSource: origReg.prevDataSource,
+      eventDate: origReg.prevYearEventDate,
+    };
+  };
+  const prevExactRegions = comparison.regions.filter((r) => r.prevDataSource === 'exact_date' || r.prevDataSource === 'event_window').length;
+  const prevMonthRegions = comparison.regions.filter((r) => r.prevDataSource === 'month_fallback').length;
+  const shownBestRegion = periodTab === 'current' ? bestRegion : prevBestRegion;
+  const shownConversionRate = periodTab === 'current' ? comparison.totals.conversionRate : prevConversionRate;
+  const shownAovUsd = periodTab === 'current' ? comparison.totals.aovUsd : prevAovUsd;
+  const shownEpcUsd = periodTab === 'current' ? comparison.totals.epcUsd : prevEpcUsd;
+  const shownRoas = periodTab === 'current' ? comparison.totals.roas : prevRoas;
 
   const toggleSort = (key: RegionSortKey) => {
     if (sortKey === key) {
@@ -401,18 +573,20 @@ export const EventsView: React.FC<EventsViewProps> = ({
       'Commission (USD)',
       'ROAS',
     ];
-    const rows = sortedRegions.map((r) => [
+    const rows = displayRegions.map((orig) => {
+      const r = displayReg(orig);
+      return [
       selectedEvent.name,
-      String(selectedYear),
+      String(periodTab === 'current' ? selectedYear : selectedYear - 1),
       scope,
       r.region,
       r.eventDate,
       r.dataSource,
-      r.localRevenue.toFixed(2),
-      r.currency,
+      periodTab === 'current' ? r.localRevenue.toFixed(2) : '',
+      periodTab === 'current' ? r.currency : '',
       r.usdRevenue.toFixed(2),
-      r.prevUsdRevenue.toFixed(2),
-      r.yoyPct !== null ? `${r.yoyPct.toFixed(1)}%` : '',
+      periodTab === 'current' ? r.prevUsdRevenue.toFixed(2) : '',
+      periodTab === 'current' && r.yoyPct !== null ? `${r.yoyPct.toFixed(1)}%` : '',
       `${r.sharePct.toFixed(1)}%`,
       String(Math.round(r.clicks)),
       String(Math.round(r.orders)),
@@ -421,7 +595,8 @@ export const EventsView: React.FC<EventsViewProps> = ({
       r.epcUsd.toFixed(3),
       r.usdCommission.toFixed(2),
       r.roas !== null ? `${r.roas.toFixed(1)}x` : '',
-    ]);
+      ];
+    });
     const csv = [headers, ...rows]
       .map((row) =>
         row.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')
@@ -538,7 +713,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
             <button
               type="button"
               onClick={handleExportCsv}
-              disabled={sortedRegions.length === 0}
+              disabled={displayRegions.length === 0}
               className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
@@ -681,7 +856,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
         <strong>{selectedEvent.name}:</strong> <strong>{globalFilters.region === 'all' && globalFilters.network === 'all' && globalFilters.sheetId === 'all' ? 'All regions:' : 'Filtered view:'}</strong> {eventMonthLabel} sales {formatUsd(comparison.totals.usdRevenue)} vs {previousMonthLabel} {formatUsd(comparison.totals.prevUsdRevenue)} ({comparison.totals.yoyPct === null ? 'YoY unavailable' : `${comparison.totals.yoyPct >= 0 ? '+' : ''}${comparison.totals.yoyPct.toFixed(1)}%`}).
         {regionsWithBothYears.length > 0 && <> <strong>Like-for-like ({regionsWithBothYears.length === 1 ? `only ${regionsWithBothYears[0].region} has both years` : `${regionsWithBothYears.length} regions with both years`}):</strong> {likeForLikeChange === null ? 'not calculable' : `${likeForLikeChange >= 0 ? '+' : ''}${likeForLikeChange.toFixed(1)}%`}.</>}
         {comparison.regions.filter((r) => r.usdRevenue > 0 && r.prevDataSource === 'no_data').length > 0 && <> {comparison.regions.filter((r) => r.usdRevenue > 0 && r.prevDataSource === 'no_data').map((r) => r.region).join(' and ')} have no {selectedYear - 1} data yet.</>}
-        {' '}Figures are {basisHeadline.toLowerCase()}{isMonthBasis ? ', not event-day only' : ''}.
+        {' '}Figures are {basisHeadline}{isMonthBasis ? ', not event-day only' : ''}.
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {[
@@ -698,7 +873,32 @@ export const EventsView: React.FC<EventsViewProps> = ({
           <div className={`mt-2 text-xs font-semibold ${kpi.change === null ? 'text-slate-500' : kpi.change >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>Change: {kpi.change === null ? 'No prior-year baseline' : `${kpi.change >= 0 ? '+' : ''}${kpi.change.toFixed(1)}%`}</div>
         </div>)}
       </div>
-      <div className="text-xs text-slate-600">Best region: <strong>{bestRegion?.region || '—'}</strong> · CR {comparison.totals.conversionRate.toFixed(2)}% · AOV {formatUsd(comparison.totals.aovUsd)} · EPC {formatUsd(comparison.totals.epcUsd)} · ROAS {comparison.totals.roas === null ? '—' : `${comparison.totals.roas.toFixed(1)}x`}</div>
+      <div className="text-xs text-slate-600">Best region ({periodTab === 'current' ? currentPeriodLabel : prevPeriodLabel}): <strong>{shownBestRegion?.region || '—'}</strong> · CR {shownConversionRate.toFixed(2)}% · AOV {formatUsd(shownAovUsd)} · EPC {formatUsd(shownEpcUsd)} · ROAS {shownRoas === null ? '—' : `${shownRoas.toFixed(1)}x`}</div>
+
+      {/* Period tabs: this event month vs the same month last year. Each tab
+          shows that month in full — regions, publishers, orders, clicks and
+          ROAS. The KPI cards and summary above stay as the comparison view. */}
+      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Event period">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={periodTab === 'current'}
+          onClick={() => setPeriodTab('current')}
+          className={`h-8 px-3.5 text-xs font-semibold rounded-lg cursor-pointer ${periodTab === 'current' ? 'bg-blue-700 text-white' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+        >
+          {currentPeriodLabel} (this year)
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={periodTab === 'prev'}
+          onClick={() => setPeriodTab('prev')}
+          className={`h-8 px-3.5 text-xs font-semibold rounded-lg cursor-pointer ${periodTab === 'prev' ? 'bg-blue-700 text-white' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}`}
+        >
+          {prevPeriodLabel} (last year)
+        </button>
+        <span className="text-xs text-slate-500">Each tab shows that month in full.</span>
+      </div>
 
       {/* Data Mode Hint Banner */}
       {(dateWarning || persistedDateWarning) && <div role="alert" className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">{dateWarning || persistedDateWarning}</div>}
@@ -723,7 +923,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Region-Wise Comparison — {selectedEvent.name} ({selectedYear} vs {selectedYear - 1})
+              Region-Wise Comparison — {selectedEvent.name} ({periodTab === 'current' ? `${selectedYear} vs ${selectedYear - 1}` : `${selectedYear - 1} month`})
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               All currencies converted to USD for fair region ranking. Adjust
@@ -731,8 +931,8 @@ export const EventsView: React.FC<EventsViewProps> = ({
             </p>
           </div>
           <span className="text-xs font-mono tabular-nums text-slate-500">
-            {comparison.totals.exactDataRegions} exact-date ·{' '}
-            {comparison.totals.monthFallbackRegions} month-total regions
+            {periodTab === 'current' ? comparison.totals.exactDataRegions : prevExactRegions} exact-date ·{' '}
+            {periodTab === 'current' ? comparison.totals.monthFallbackRegions : prevMonthRegions} month-total regions
           </span>
         </div>
 
@@ -741,9 +941,17 @@ export const EventsView: React.FC<EventsViewProps> = ({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
                 <th className="py-2.5 px-4 whitespace-nowrap">Region</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap"><button type="button" onClick={() => toggleSort('usdRevenue')} className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer">Sales {selectedYear} (USD) {renderSortIcon('usdRevenue')}</button></th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap">Sales {selectedYear - 1} (USD)</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap"><button type="button" onClick={() => toggleSort('yoyPct')} className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer">Change % {renderSortIcon('yoyPct')}</button></th>
+                {periodTab === 'current' && (
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap"><button type="button" onClick={() => toggleSort('usdRevenue')} className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer">Sales {selectedYear} (USD) {renderSortIcon('usdRevenue')}</button></th>
+                )}
+                <th className="py-2.5 px-3 text-right whitespace-nowrap">{periodTab === 'current' ? (
+                  <>Sales {selectedYear - 1} (USD)</>
+                ) : (
+                  <button type="button" onClick={() => toggleSort('usdRevenue')} className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer">Sales {selectedYear - 1} (USD) {renderSortIcon('usdRevenue')}</button>
+                )}</th>
+                {periodTab === 'current' && (
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap"><button type="button" onClick={() => toggleSort('yoyPct')} className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer">Change % {renderSortIcon('yoyPct')}</button></th>
+                )}
                 <th className="py-2.5 px-3 whitespace-nowrap w-28">Share %</th>
                 <th className="py-2.5 px-3 text-right whitespace-nowrap">
                   <button
@@ -808,10 +1016,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
-              {sortedRegions.length === 0 ? (
+              {displayRegions.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={11}
+                    colSpan={periodTab === 'current' ? 11 : 9}
                     className="py-10 text-center text-sm text-slate-500"
                   >
                     No sheets connected yet. Link a Google Sheet or upload CSVs
@@ -819,7 +1027,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                sortedRegions.map((reg, idx) => (
+                displayRegions.map((origReg, idx) => { const reg = displayReg(origReg); const isPrev = periodTab === 'prev'; return (
                   <tr
                     key={reg.region}
                     className="hover:bg-slate-50 transition-colors"
@@ -827,8 +1035,9 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     <td className="py-3 px-4 max-w-[220px]">
                       <div className="flex items-center gap-2"><span className="font-mono text-[11px] text-slate-400 w-5">#{idx + 1}</span><span className="font-semibold text-slate-900 text-[13px]">{reg.region}</span></div>
                       <div className="text-[11px] text-slate-500 truncate pl-7" title={reg.sheetNames.join(', ')}>{reg.sheetNames.join(' · ')}</div>
-                      <div className="mt-1 pl-7"><input type="date" aria-label={`Event date for ${reg.region}`} min={`${selectedYear}-01-01`} max={`${selectedYear}-12-31`} value={reg.eventDate} onChange={(e) => setOverrideDate(reg.region, e.target.value)} className="h-7 px-1.5 text-[10px] bg-slate-50 border border-slate-200 rounded-md font-mono text-slate-800 cursor-pointer" /> <span className="text-[10px] text-slate-500">{dataSourceBadge(reg.dataSource)}</span></div>
+                      <div className="mt-1 pl-7">{isPrev ? (<span className="h-7 inline-flex items-center px-1.5 text-[10px] font-mono text-slate-800">{reg.eventDate}</span>) : (<input type="date" aria-label={`Event date for ${reg.region}`} min={`${selectedYear}-01-01`} max={`${selectedYear}-12-31`} value={reg.eventDate} onChange={(e) => setOverrideDate(reg.region, e.target.value)} className="h-7 px-1.5 text-[10px] bg-slate-50 border border-slate-200 rounded-md font-mono text-slate-800 cursor-pointer" />)} <span className="text-[10px] text-slate-500">{dataSourceBadge(reg.dataSource)}</span></div>
                     </td>
+                    {!isPrev && (
                     <td className="py-3 px-3 text-right whitespace-nowrap">
                       <div className="font-mono tabular-nums font-semibold text-slate-900 text-[13px]">
                         {formatUsd(reg.usdRevenue)}
@@ -839,9 +1048,12 @@ export const EventsView: React.FC<EventsViewProps> = ({
                         </div>
                       )}
                     </td>
+                    )}
 
                     <td className="py-3 px-3 text-right whitespace-nowrap font-mono tabular-nums text-slate-700">{reg.prevDataSource === 'no_data' ? <span className="text-slate-500 text-[11px]">No {selectedYear - 1} data</span> : formatUsd(reg.prevUsdRevenue)}</td>
+                    {!isPrev && (
                     <td className="py-3 px-3 text-right whitespace-nowrap font-mono tabular-nums">{reg.prevDataSource === 'no_data' ? <span className="text-slate-500 text-[11px]">No {selectedYear - 1} data</span> : reg.yoyPct !== null ? <span className={`font-semibold ${reg.yoyPct >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>{reg.yoyPct >= 0 ? '+' : ''}{reg.yoyPct.toFixed(1)}%</span> : '—'}</td>
+                    )}
 
                     <td className="py-3 px-3">
                       <div className="flex items-center gap-2">
@@ -891,7 +1103,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                       </div>
                     </td>
                   </tr>
-                ))
+                ); })
               )}
             </tbody>
           </table>
@@ -903,10 +1115,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
         <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900">
-              Top Publishers — {selectedEvent.name} ({selectedYear})
+              Top Publishers — {selectedEvent.name} ({periodTab === 'current' ? currentPeriodLabel : prevPeriodLabel})
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">Identify top converting partners for this event to send VIP vouchers, commission boosts, or thank-you outreach.</p>
-            <p className="text-xs text-slate-600 mt-1">Showing {Math.min(publisherLimit, filteredTopPublishers.length)} of {filteredTopPublishers.length} publishers · sorted by sales (highest first)</p>
+            <p className="text-xs text-slate-600 mt-1">Showing {Math.min(publisherLimit, shownTopPublishers.length)} of {shownTopPublishers.length} publishers · sorted by sales (highest first)</p>
           </div>
           <select
             aria-label="Filter top publishers by region"
@@ -915,7 +1127,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
             className="h-8 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
           >
             <option value="all">
-              All Regions ({comparison.topPublishers.length})
+              All Regions ({shownTopPublishers.length})
             </option>
             {comparison.regions.map((r) => (
               <option key={r.region} value={r.region}>
@@ -940,20 +1152,20 @@ export const EventsView: React.FC<EventsViewProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
-              {filteredTopPublishers.length === 0 ? (
+              {shownTopPublishers.length === 0 ? (
                 <tr>
                   <td
                     colSpan={8}
                     className="py-8 text-center text-sm text-slate-500"
                   >
                     No publisher sales data loaded for {selectedEvent.name}{' '}
-                    {selectedYear} yet. Once you sync daily or monthly data for
+                    {periodTab === 'current' ? selectedYear : selectedYear - 1} yet. Once you sync daily or monthly data for
                     this event period, top publishers will rank here
                     automatically.
                   </td>
                 </tr>
               ) : (
-                filteredTopPublishers.slice(0, publisherLimit).map((pub) => (
+                shownTopPublishers.slice(0, publisherLimit).map((pub) => (
                   <tr
                     key={pub.uid}
                     className="hover:bg-slate-50 transition-colors"
@@ -989,7 +1201,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                             : 'text-slate-500'
                         }
                       >
-                        {publisherPeriodLabel(pub)}
+                        {periodTab === 'current' ? publisherPeriodLabel(pub) : prevPublisherPeriodLabel(pub)}
                       </span>
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
@@ -1032,7 +1244,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
             </tbody>
           </table>
         </div>
-        {filteredTopPublishers.length > publisherLimit && <div className="border-t border-slate-100 px-5 py-3 text-center"><button type="button" onClick={() => setPublisherLimit((n) => n + 50)} className="text-xs font-semibold text-blue-700 hover:underline">Show 50 more publishers</button></div>}
+        {shownTopPublishers.length > publisherLimit && <div className="border-t border-slate-100 px-5 py-3 text-center"><button type="button" onClick={() => setPublisherLimit((n) => n + 50)} className="text-xs font-semibold text-blue-700 hover:underline">Show 50 more publishers</button></div>}
       </div>
 
       {/* Add Custom Event Modal */}
