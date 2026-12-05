@@ -1,0 +1,328 @@
+import React, { useMemo, useState } from 'react';
+import {
+  CalendarDays,
+  Circle,
+  Clock3,
+  ListChecks,
+  MapPin,
+  Plus,
+  StickyNote,
+  Trash2,
+} from 'lucide-react';
+import {
+  EventDateOverrides,
+  resolveEventDateForRegion,
+  SpecialEventDef,
+} from '../utils/eventsCalendar';
+import { LinkedSheet } from '../types/affiliate';
+
+interface EventsPlannerPanelProps {
+  events: SpecialEventDef[];
+  sheets: LinkedSheet[];
+  dateOverrides: EventDateOverrides;
+  selectedEventId: string;
+  onSelectEvent: (eventId: string, year: number) => void;
+}
+
+interface EventTask {
+  id: string;
+  eventId: string;
+  title: string;
+  dueDate: string;
+  region: string;
+  done: boolean;
+}
+
+type EventNotes = Record<string, string>;
+
+const TASKS_KEY = 'affiliatepulse_event_tasks_v1';
+const NOTES_KEY = 'affiliatepulse_event_notes_v1';
+
+function loadStored<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveStored<T>(key: string, value: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Keep the planner usable when browser storage is unavailable.
+  }
+}
+
+function formatDate(iso: string): string {
+  const date = new Date(`${iso}T00:00:00`);
+  return Number.isNaN(date.getTime())
+    ? iso
+    : date.toLocaleDateString(undefined, {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
+}
+
+function todayIso(): string {
+  const now = new Date();
+  const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 10);
+}
+
+export const EventsPlannerPanel: React.FC<EventsPlannerPanelProps> = ({
+  events,
+  sheets,
+  dateOverrides,
+  selectedEventId,
+  onSelectEvent,
+}) => {
+  const today = todayIso();
+  const [tasks, setTasks] = useState<EventTask[]>(() =>
+    loadStored<EventTask[]>(TASKS_KEY, [])
+  );
+  const [notes, setNotes] = useState<EventNotes>(() =>
+    loadStored<EventNotes>(NOTES_KEY, {})
+  );
+  const [taskTitle, setTaskTitle] = useState('');
+  const [taskEventId, setTaskEventId] = useState(selectedEventId);
+  const [taskDueDate, setTaskDueDate] = useState(today);
+  const [taskRegion, setTaskRegion] = useState('All regions');
+  const [showTaskForm, setShowTaskForm] = useState(false);
+
+  const regions = useMemo(
+    () => Array.from(new Set(sheets.map((sheet) => sheet.region).filter(Boolean))).sort(),
+    [sheets]
+  );
+
+  const upcomingEvents = useMemo(() => {
+    const entries: Array<{ event: SpecialEventDef; date: string; region: string }> = [];
+    const currentYear = new Date().getFullYear();
+    for (const event of events) {
+      const eventRegions = event.hasRegionalDates && regions.length > 0
+        ? regions
+        : ['All regions'];
+      for (const region of eventRegions) {
+        const dateRegion = region === 'All regions' ? 'US' : region;
+        for (const year of [currentYear, currentYear + 1]) {
+          const date = resolveEventDateForRegion(
+            event,
+            year,
+            dateRegion,
+            dateOverrides
+          );
+          if (date >= today) entries.push({ event, date, region });
+        }
+      }
+    }
+    return entries.sort((a, b) => a.date.localeCompare(b.date)).slice(0, 8);
+  }, [events, regions, dateOverrides, today]);
+
+  const activeTasks = tasks
+    .filter((task) => !task.done)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  const selectedEvent = events.find((event) => event.id === selectedEventId) || events[0];
+  const selectedNotes = notes[selectedEvent?.id || ''] || '';
+
+  const addTask = (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = taskTitle.trim();
+    if (!title || !taskDueDate || !taskEventId) return;
+    const next = [
+      ...tasks,
+      {
+        id: `task_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        eventId: taskEventId,
+        title,
+        dueDate: taskDueDate,
+        region: taskRegion,
+        done: false,
+      },
+    ];
+    setTasks(next);
+    saveStored(TASKS_KEY, next);
+    setTaskTitle('');
+    setShowTaskForm(false);
+  };
+
+  const toggleTask = (id: string) => {
+    const next = tasks.map((task) =>
+      task.id === id ? { ...task, done: !task.done } : task
+    );
+    setTasks(next);
+    saveStored(TASKS_KEY, next);
+  };
+
+  const deleteTask = (id: string) => {
+    const next = tasks.filter((task) => task.id !== id);
+    setTasks(next);
+    saveStored(TASKS_KEY, next);
+  };
+
+  const updateNotes = (value: string) => {
+    const next = { ...notes, [selectedEvent?.id || '']: value };
+    setNotes(next);
+    saveStored(NOTES_KEY, next);
+  };
+
+  return (
+    <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <div className="px-5 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2">
+            <CalendarDays className="w-4 h-4 text-blue-700" />
+            <h3 className="text-sm font-semibold text-slate-900">Event Planner</h3>
+          </div>
+          <p className="text-xs text-slate-500 mt-1">
+            Plan campaigns, keep event notes and track preparation deadlines.
+          </p>
+        </div>
+        <div className="flex items-center gap-2 text-xs">
+          <span className="px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 font-medium">
+            {upcomingEvents.length} upcoming dates
+          </span>
+          <span className="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-700 font-medium">
+            {activeTasks.length} open tasks
+          </span>
+          <button
+            type="button"
+            onClick={() => { setTaskEventId(selectedEventId); setShowTaskForm((open) => !open); }}
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-slate-900 text-white hover:bg-slate-800 font-medium"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Add reminder
+          </button>
+        </div>
+      </div>
+
+      {showTaskForm && (
+        <form onSubmit={addTask} className="p-4 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <input
+            value={taskTitle}
+            onChange={(e) => setTaskTitle(e.target.value)}
+            required
+            placeholder="e.g. Contact top publishers"
+            aria-label="Reminder title"
+            className="h-9 px-3 text-xs bg-white border border-slate-200 rounded-lg"
+          />
+          <select
+            value={taskEventId}
+            onChange={(e) => setTaskEventId(e.target.value)}
+            aria-label="Reminder event"
+            className="h-9 px-3 text-xs bg-white border border-slate-200 rounded-lg"
+          >
+            {events.map((event) => (
+              <option key={event.id} value={event.id}>{event.name}</option>
+            ))}
+          </select>
+          <input
+            type="date"
+            value={taskDueDate}
+            onChange={(e) => setTaskDueDate(e.target.value)}
+            required
+            aria-label="Reminder due date"
+            className="h-9 px-3 text-xs bg-white border border-slate-200 rounded-lg"
+          />
+          <div className="flex gap-2">
+            <select
+              value={taskRegion}
+              onChange={(e) => setTaskRegion(e.target.value)}
+              aria-label="Reminder region"
+              className="min-w-0 flex-1 h-9 px-2 text-xs bg-white border border-slate-200 rounded-lg"
+            >
+              <option>All regions</option>
+              {regions.map((region) => <option key={region}>{region}</option>)}
+            </select>
+            <button type="submit" className="h-9 px-3 rounded-lg bg-blue-700 text-white text-xs font-medium">Save</button>
+          </div>
+        </form>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+        <div className="p-4">
+          <div className="flex items-center gap-2 mb-3">
+            <Clock3 className="w-4 h-4 text-slate-500" />
+            <h4 className="text-xs font-semibold text-slate-800">Upcoming event calendar</h4>
+          </div>
+          {upcomingEvents.length === 0 ? (
+            <p className="text-xs text-slate-500 py-5">No upcoming events found. Add a custom event to start planning.</p>
+          ) : (
+            <div className="space-y-1">
+              {upcomingEvents.map((entry) => (
+                <button
+                  type="button"
+                  key={`${entry.event.id}_${entry.date}_${entry.region}`}
+                  onClick={() => onSelectEvent(entry.event.id, Number(entry.date.slice(0, 4)))}
+                  className={`w-full flex items-center justify-between gap-3 text-left p-2.5 rounded-lg hover:bg-slate-50 ${selectedEventId === entry.event.id ? 'bg-blue-50 ring-1 ring-blue-100' : ''}`}
+                >
+                  <span className="min-w-0">
+                    <span className="block text-xs font-medium text-slate-900 truncate">{entry.event.name}</span>
+                    <span className="flex items-center gap-1 mt-0.5 text-[11px] text-slate-500">
+                      <MapPin className="w-3 h-3" /> {entry.region}
+                    </span>
+                  </span>
+                  <span className="text-xs font-mono text-slate-600 whitespace-nowrap">{formatDate(entry.date)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="p-4 space-y-4">
+          <div>
+            <div className="flex items-center gap-2 mb-2">
+              <ListChecks className="w-4 h-4 text-slate-500" />
+              <h4 className="text-xs font-semibold text-slate-800">Preparation reminders</h4>
+            </div>
+            {activeTasks.length === 0 ? (
+              <p className="text-xs text-slate-500 py-2">No open reminders. Add tasks such as publisher outreach, voucher checks or campaign setup.</p>
+            ) : (
+              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                {activeTasks.slice(0, 8).map((task) => {
+                  const overdue = task.dueDate < today;
+                  const eventName = events.find((event) => event.id === task.eventId)?.name || 'Event';
+                  return (
+                    <div key={task.id} className="flex items-start gap-2 p-2 rounded-lg bg-slate-50">
+                      <button type="button" onClick={() => toggleTask(task.id)} aria-label="Mark reminder complete" className="mt-0.5 text-slate-400 hover:text-emerald-600">
+                        <Circle className="w-4 h-4" />
+                      </button>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-medium text-slate-800 break-words">{task.title}</p>
+                        <p className={`text-[10px] mt-0.5 ${overdue ? 'text-red-600' : 'text-slate-500'}`}>
+                          {eventName} · {task.region} · {overdue ? 'Overdue' : 'Due'} {formatDate(task.dueDate)}
+                        </p>
+                      </div>
+                      <button type="button" onClick={() => deleteTask(task.id)} aria-label="Delete reminder" className="text-slate-400 hover:text-red-600">
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="border-t border-slate-100 pt-3">
+            <div className="flex items-center gap-2 mb-2">
+              <StickyNote className="w-4 h-4 text-slate-500" />
+              <h4 className="text-xs font-semibold text-slate-800">
+                Campaign notes · {selectedEvent?.name || 'Selected event'}
+              </h4>
+            </div>
+            <textarea
+              value={selectedNotes}
+              onChange={(e) => updateNotes(e.target.value)}
+              rows={3}
+              placeholder="Add campaign ideas, publisher targets, voucher details or regional preparation notes..."
+              aria-label="Campaign notes"
+              className="w-full resize-y min-h-[76px] p-2.5 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-100"
+            />
+            <p className="text-[10px] text-slate-400 mt-1">Notes and reminders are saved in this browser.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+};
