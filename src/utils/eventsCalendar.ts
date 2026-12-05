@@ -385,8 +385,10 @@ export function resolveEventDateForRegion(
 ): string {
   const byEvent = overrides[eventDef.id]?.[year];
   if (byEvent) {
-    if (byEvent[region]) return byEvent[region];
-    if (!eventDef.hasRegionalDates && byEvent.__ALL__) return byEvent.__ALL__;
+    const regionOverride = byEvent[region];
+    if (regionOverride?.startsWith(`${year}-`)) return regionOverride;
+    const allOverride = byEvent.__ALL__;
+    if (!eventDef.hasRegionalDates && allOverride?.startsWith(`${year}-`)) return allOverride;
   }
   return eventDef.getDateForYearRegion(year, region);
 }
