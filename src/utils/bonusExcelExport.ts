@@ -236,10 +236,19 @@ export function exportBonusProgramExcel(input: BonusExcelExportInput): void {
   );
 
   // Sheet 2: Program Tier Rules & Summary
+  const cohortDesc =
+    config.cohortScope === 'from_month'
+      ? config.earliestJoinMonthKey
+        ? `From ${config.earliestJoinMonthKey} onwards`
+        : 'All Joined Months'
+      : config.cohortScope === 'latest_1_month'
+        ? `Latest Month (${summary.activeCohortMonths.map((m) => m.monthLabel).join(', ') || 'Latest'})`
+        : `Latest 2 Months (${summary.activeCohortMonths.map((m) => m.monthLabel).join(' – ') || 'Latest 2 Mo'})`;
+
   const rulesAoa: Array<Array<string | number>> = [
     ['New Publisher Bonus Program — Configured Tiers & Summary'],
     [
-      `Award Mode: ${config.awardMode === 'cumulative' ? 'Cumulative (All Reached Tiers)' : 'Highest Tier Reached'} | Program Start Cohort: ${config.earliestJoinMonthKey || 'All Joined Months'}`,
+      `Award Mode: ${config.awardMode === 'cumulative' ? 'Cumulative (All Reached Tiers)' : 'Highest Tier Reached'} | Eligible Cohort: ${cohortDesc}`,
     ],
     [],
     ['Tier', 'Tier Name', 'Status', 'Window', 'Target Sales (USD)', 'Bonus Reward', 'Eligible Publishers'],

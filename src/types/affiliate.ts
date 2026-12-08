@@ -202,6 +202,7 @@ export interface FxRatesConfig {
 }
 
 export type BonusWindowType = '30d' | '60d';
+export type BonusCohortScope = 'latest_2_months' | 'latest_1_month' | 'from_month';
 
 export interface BonusTierConfig {
   id: 'tier_1' | 'tier_2' | 'tier_3';
@@ -214,6 +215,7 @@ export interface BonusTierConfig {
 
 export interface BonusProgramConfig {
   tiers: [BonusTierConfig, BonusTierConfig, BonusTierConfig];
+  cohortScope: BonusCohortScope;
   earliestJoinMonthKey: string;
   awardMode: 'highest' | 'cumulative';
 }

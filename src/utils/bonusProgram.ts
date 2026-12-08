@@ -45,6 +45,7 @@ export const DEFAULT_BONUS_PROGRAM: BonusProgramConfig = {
       enabled: true,
     },
   ],
+  cohortScope: 'latest_2_months',
   earliestJoinMonthKey: '',
   awardMode: 'highest',
 };
@@ -79,8 +80,16 @@ export function loadBonusProgramConfig(): BonusProgramConfig {
       };
     }) as [BonusTierConfig, BonusTierConfig, BonusTierConfig];
 
+    const cohortScope =
+      parsed.cohortScope === 'latest_2_months' ||
+      parsed.cohortScope === 'latest_1_month' ||
+      parsed.cohortScope === 'from_month'
+        ? parsed.cohortScope
+        : 'latest_2_months';
+
     return {
       tiers,
+      cohortScope,
       earliestJoinMonthKey:
         typeof parsed.earliestJoinMonthKey === 'string'
           ? parsed.earliestJoinMonthKey
@@ -223,9 +232,13 @@ export interface BonusEvaluationSummary {
   paidCount: number;
   closeToTargetCount: number;
   inProgressCount: number;
+  withSalesCount: number;
   totalQualifiedSalesUsd: number;
   tierCounts: Record<'tier_1' | 'tier_2' | 'tier_3', number>;
   availableJoinMonths: Array<{ monthKey: string; monthLabel: string }>;
+  allJoinMonths: Array<{ monthKey: string; monthLabel: string }>;
+  latestDataMonthKey: string | null;
+  activeCohortMonths: Array<{ monthKey: string; monthLabel: string }>;
 }
 
 function normId(raw?: string): string {
@@ -253,10 +266,71 @@ export function evaluateBonusProgram(params: {
   const { sheets, insights, fxRates, config, payouts } = params;
   const todayIso = params.todayIso || new Date().toISOString().slice(0, 10);
   const currentMonthKey = todayIso.slice(0, 7);
+  const cohortScope = config.cohortScope || 'latest_2_months';
 
   const enabledTiers = [...config.tiers]
     .filter((t) => t.enabled && t.targetSalesUsd > 0)
     .sort((a, b) => a.targetSalesUsd - b.targetSalesUsd);
+
+  // Determine the latest data month across all connected sheets (capped at current calendar month when available)
+  const dataMonthKeys = new Set<string>();
+  const dirMonthKeys = new Set<string>();
+  for (const sheet of sheets) {
+    for (const r of sheet.summaryRows) {
+      if (
+        /^\d{4}-\d{2}$/.test(r.monthKey) &&
+        (r.totalRevenue > 0 ||
+          r.totalCommission > 0 ||
+          r.totalClicks > 0 ||
+          r.transactions > 0)
+      ) {
+        dataMonthKeys.add(r.monthKey);
+      }
+    }
+    for (const p of sheet.publisherRows) {
+      if (/^\d{4}-\d{2}$/.test(p.monthKey)) {
+        dataMonthKeys.add(p.monthKey);
+      }
+    }
+    for (const d of sheet.dailyRows || []) {
+      const mk = d.dateKey?.slice(0, 7);
+      if (mk && /^\d{4}-\d{2}$/.test(mk)) {
+        dataMonthKeys.add(mk);
+      }
+    }
+    for (const dir of sheet.directoryPublishers || []) {
+      const mk =
+        dir.joiningMonthKey && /^\d{4}-\d{2}$/.test(dir.joiningMonthKey)
+          ? dir.joiningMonthKey
+          : parseJoinDateMonth(dir.joinDate)?.monthKey;
+      if (mk && /^\d{4}-\d{2}$/.test(mk)) {
+        dirMonthKeys.add(mk);
+      }
+    }
+  }
+
+  const pickLatestMonth = (keys: Set<string>): string | null => {
+    const arr = Array.from(keys).sort();
+    if (arr.length === 0) return null;
+    const upToCurrent = arr.filter((k) => k <= currentMonthKey);
+    return upToCurrent.length > 0
+      ? upToCurrent[upToCurrent.length - 1]
+      : arr[arr.length - 1];
+  };
+
+  const latestDataMonthKey =
+    pickLatestMonth(dataMonthKeys) ||
+    pickLatestMonth(dirMonthKeys) ||
+    (sheets.length > 0 ? currentMonthKey : null);
+
+  const activeCohortMonthKeys: string[] =
+    latestDataMonthKey && cohortScope === 'latest_2_months'
+      ? [latestDataMonthKey, addMonthsKey(latestDataMonthKey, -1)]
+      : latestDataMonthKey && cohortScope === 'latest_1_month'
+        ? [latestDataMonthKey]
+        : [];
+  const activeCohortMonthSet = new Set(activeCohortMonthKeys);
+  const referenceMonthKey = latestDataMonthKey || currentMonthKey;
 
   // Build quick insight lookup by sheetId + id or name
   const insightBySheetId = new Map<string, PublisherInsight>();
@@ -269,6 +343,7 @@ export function evaluateBonusProgram(params: {
   }
 
   const allJoinMonthsMap = new Map<string, string>();
+  const cohortJoinMonthsMap = new Map<string, string>();
   const candidates: BonusCandidateRow[] = [];
 
   for (const sheet of sheets) {
@@ -292,13 +367,19 @@ export function evaluateBonusProgram(params: {
 
     const monthlyByPub = new Map<string, PubMonthlyAgg>();
     const monthlyKeyById = new Map<string, string>();
+    const monthlyKeyByCompact = new Map<string, string>();
 
     for (const r of sheet.publisherRows) {
       const nName = normName(r.publisherName);
       if (!nName) continue;
+      const cName = compactName(r.publisherName);
       let agg = monthlyByPub.get(nName);
       if (!agg && r.publisherId) {
         const mappedKey = monthlyKeyById.get(normId(r.publisherId));
+        if (mappedKey) agg = monthlyByPub.get(mappedKey);
+      }
+      if (!agg && cName.length >= 4) {
+        const mappedKey = monthlyKeyByCompact.get(cName);
         if (mappedKey) agg = monthlyByPub.get(mappedKey);
       }
       if (!agg) {
@@ -307,6 +388,9 @@ export function evaluateBonusProgram(params: {
           byMonth: new Map(),
         };
         monthlyByPub.set(nName, agg);
+        if (cName.length >= 4 && !monthlyKeyByCompact.has(cName)) {
+          monthlyKeyByCompact.set(cName, nName);
+        }
       }
       if (r.publisherName.length > agg.publisherName.length) {
         agg.publisherName = r.publisherName;
@@ -338,7 +422,11 @@ export function evaluateBonusProgram(params: {
     // Pre-group daily rows by publisher if present
     const dailyByName = new Map<string, typeof sheet.dailyRows>();
     const dailyById = new Map<string, typeof sheet.dailyRows>();
+    let maxDailyIsoInSheet = '';
     for (const dr of sheet.dailyRows || []) {
+      if (dr.dateKey && dr.dateKey <= todayIso && dr.dateKey > maxDailyIsoInSheet) {
+        maxDailyIsoInSheet = dr.dateKey;
+      }
       if (dr.publisherName) {
         const k = normName(dr.publisherName);
         const list = dailyByName.get(k) || [];
@@ -354,7 +442,7 @@ export function evaluateBonusProgram(params: {
     }
 
     // Track deduplicated publishers per sheet (directory first, then monthly rows fallback)
-    const seenInSheet = new Set<string>();
+    const seenKeys = new Set<string>();
 
     const processPublisher = (raw: {
       publisherName: string;
@@ -367,13 +455,25 @@ export function evaluateBonusProgram(params: {
       mediaType?: string;
     }) => {
       const nName = normName(raw.publisherName);
-      if (!nName || seenInSheet.has(nName)) return;
-
+      if (!nName) return;
       const idKey = normId(raw.publisherId);
+      const cName = compactName(raw.publisherName);
+
+      if (
+        seenKeys.has(`n:${nName}`) ||
+        (idKey && seenKeys.has(`id:${idKey}`)) ||
+        (cName.length >= 4 && seenKeys.has(`c:${cName}`))
+      ) {
+        return;
+      }
+
       const act =
         monthlyByPub.get(nName) ||
         (idKey && monthlyKeyById.get(idKey)
           ? monthlyByPub.get(monthlyKeyById.get(idKey)!)
+          : undefined) ||
+        (cName.length >= 4 && monthlyKeyByCompact.get(cName)
+          ? monthlyByPub.get(monthlyKeyByCompact.get(cName)!)
           : undefined);
 
       const joinStr = raw.joinDate || act?.joinDate;
@@ -384,15 +484,32 @@ export function evaluateBonusProgram(params: {
 
       if (!parsedMonth) return;
 
-      seenInSheet.add(nName);
+      seenKeys.add(`n:${nName}`);
+      if (idKey) seenKeys.add(`id:${idKey}`);
+      if (cName.length >= 4) seenKeys.add(`c:${cName}`);
+      if (act) {
+        const actNorm = normName(act.publisherName);
+        const actCompact = compactName(act.publisherName);
+        if (actNorm) seenKeys.add(`n:${actNorm}`);
+        if (act.publisherId) seenKeys.add(`id:${normId(act.publisherId)}`);
+        if (actCompact.length >= 4) seenKeys.add(`c:${actCompact}`);
+      }
+
       allJoinMonthsMap.set(parsedMonth.monthKey, parsedMonth.monthLabel);
 
-      if (
+      // Enforce cohort scope: by default only publishers who joined in the latest 2 months qualify
+      if (cohortScope === 'latest_2_months' || cohortScope === 'latest_1_month') {
+        if (!activeCohortMonthSet.has(parsedMonth.monthKey)) {
+          return;
+        }
+      } else if (
         config.earliestJoinMonthKey &&
         parsedMonth.monthKey < config.earliestJoinMonthKey
       ) {
         return;
       }
+
+      cohortJoinMonthsMap.set(parsedMonth.monthKey, parsedMonth.monthLabel);
 
       const joinDateIso = parseExactDateIso(joinStr);
       const pubId = raw.publisherId || act?.publisherId;
@@ -403,6 +520,7 @@ export function evaluateBonusProgram(params: {
       const matchingDaily =
         (pubIdKey ? dailyById.get(pubIdKey) : undefined) ||
         dailyByName.get(nName) ||
+        (act ? dailyByName.get(normName(act.publisherName)) : undefined) ||
         [];
 
       let sales30dLocal = 0;
@@ -464,15 +582,20 @@ export function evaluateBonusProgram(params: {
       const sales60dUsd = sales60dLocal * rateToUsd;
       const month2SalesUsd = (m2Data?.revenue ?? 0) * rateToUsd;
 
+      const referenceIso =
+        maxDailyIsoInSheet && maxDailyIsoInSheet < todayIso
+          ? maxDailyIsoInSheet
+          : todayIso;
+
       const window30dOpen =
         joinDateIso && basis30d === 'daily_30d'
-          ? todayIso <= addDaysIso(joinDateIso, 30)
-          : parsedMonth.monthKey >= currentMonthKey;
+          ? referenceIso <= addDaysIso(joinDateIso, 30)
+          : parsedMonth.monthKey >= referenceMonthKey;
 
       const window60dOpen =
         joinDateIso && basis60d === 'daily_60d'
-          ? todayIso <= addDaysIso(joinDateIso, 60)
-          : month2Key >= currentMonthKey;
+          ? referenceIso <= addDaysIso(joinDateIso, 60)
+          : month2Key >= referenceMonthKey;
 
       const salesForWindow = (w: BonusWindowType) =>
         w === '30d'
@@ -489,9 +612,10 @@ export function evaluateBonusProgram(params: {
               open: window60dOpen,
             };
 
+      // Only publishers who actually generated sales (> 0) and reached target qualify
       const qualifiedTiers = enabledTiers.filter((t) => {
         const w = salesForWindow(t.windowType);
-        return w.usd >= t.targetSalesUsd;
+        return w.usd > 0 && w.local > 0 && w.usd >= t.targetSalesUsd;
       });
 
       const highestQualifiedTier =
@@ -547,7 +671,10 @@ export function evaluateBonusProgram(params: {
 
       const matchedInsight =
         (pubIdKey ? insightBySheetId.get(`${sheet.id}::${pubIdKey}`) : undefined) ||
-        insightBySheetName.get(`${sheet.id}::${nName}`);
+        insightBySheetName.get(`${sheet.id}::${nName}`) ||
+        (act
+          ? insightBySheetName.get(`${sheet.id}::${normName(act.publisherName)}`)
+          : undefined);
 
       const uid =
         matchedInsight?.uid ||
@@ -732,6 +859,7 @@ export function evaluateBonusProgram(params: {
   let paidCount = 0;
   let closeToTargetCount = 0;
   let inProgressCount = 0;
+  let withSalesCount = 0;
   let totalQualifiedSalesUsd = 0;
   const tierCounts: Record<'tier_1' | 'tier_2' | 'tier_3', number> = {
     tier_1: 0,
@@ -740,6 +868,9 @@ export function evaluateBonusProgram(params: {
   };
 
   for (const c of candidates) {
+    if (c.sales30dUsd > 0 || c.sales60dUsd > 0) {
+      withSalesCount++;
+    }
     if (c.status === 'eligible') {
       eligibleCount++;
       totalQualifiedSalesUsd += c.achievedSalesUsd;
@@ -760,9 +891,26 @@ export function evaluateBonusProgram(params: {
     }
   }
 
-  const availableJoinMonths = Array.from(allJoinMonthsMap.entries())
+  const availableJoinMonths = Array.from(cohortJoinMonthsMap.entries())
     .sort((a, b) => b[0].localeCompare(a[0]))
     .map(([monthKey, monthLabel]) => ({ monthKey, monthLabel }));
+
+  const allJoinMonths = Array.from(allJoinMonthsMap.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([monthKey, monthLabel]) => ({ monthKey, monthLabel }));
+
+  const activeCohortMonths =
+    activeCohortMonthKeys.length > 0
+      ? activeCohortMonthKeys
+          .sort((a, b) => a.localeCompare(b))
+          .map((monthKey) => ({
+            monthKey,
+            monthLabel:
+              cohortJoinMonthsMap.get(monthKey) ||
+              allJoinMonthsMap.get(monthKey) ||
+              formatShortMonthKey(monthKey),
+          }))
+      : availableJoinMonths;
 
   return {
     candidates,
@@ -772,9 +920,13 @@ export function evaluateBonusProgram(params: {
     paidCount,
     closeToTargetCount,
     inProgressCount,
+    withSalesCount,
     totalQualifiedSalesUsd,
     tierCounts,
     availableJoinMonths,
+    allJoinMonths,
+    latestDataMonthKey,
+    activeCohortMonths,
   };
 }
 

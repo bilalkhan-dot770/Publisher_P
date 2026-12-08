@@ -1,5 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   ChevronDown,
   ChevronUp,
   Download,
@@ -10,6 +13,7 @@ import {
   Search,
 } from 'lucide-react';
 import {
+  BonusCohortScope,
   BonusEmailContext,
   BonusPayoutStatus,
   BonusProgramConfig,
@@ -22,9 +26,11 @@ import {
 import { formatCurrency, formatInt } from '../utils/analyzer';
 import { exportBonusProgramExcel } from '../utils/bonusExcelExport';
 import {
+  addMonthsKey,
   BonusCandidateRow,
   BonusEvaluationSummary,
   DEFAULT_BONUS_PROGRAM,
+  formatShortMonthKey,
 } from '../utils/bonusProgram';
 
 interface BonusProgramViewProps {
@@ -43,6 +49,8 @@ interface BonusProgramViewProps {
 }
 
 type StatusTab = 'eligible' | 'pending' | 'in_progress' | 'all';
+type BonusSortKey = 'default' | 'joined' | 'sales30d' | 'sales60d' | 'progress';
+type BonusSortDir = 'asc' | 'desc';
 
 function formatUsd(val: number): string {
   return `$${val.toLocaleString('en-US', {
@@ -67,64 +75,221 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
 }) => {
   const [showRulesEditor, setShowRulesEditor] = useState(true);
   const [statusTab, setStatusTab] = useState<StatusTab>('eligible');
-  const [tierFilter, setTierFilter] = useState<'all' | 'tier_1' | 'tier_2' | 'tier_3'>('all');
+  const [tierFilter, setTierFilter] = useState<
+    'all' | 'tier_1' | 'tier_2' | 'tier_3'
+  >('all');
   const [networkFilter, setNetworkFilter] = useState<string>('all');
   const [regionFilter, setRegionFilter] = useState<string>('all');
   const [sheetFilter, setSheetFilter] = useState<string>('all');
   const [cohortFilter, setCohortFilter] = useState<string>('all');
+  const [onlyWithSales, setOnlyWithSales] = useState<boolean>(false);
+  const [sortBy, setSortBy] = useState<BonusSortKey>('default');
+  const [sortDir, setSortDir] = useState<BonusSortDir>('desc');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [rowLimit, setRowLimit] = useState<number>(50);
+
+  const cohortScope = config.cohortScope || 'latest_2_months';
 
   const googleSheetsCount = useMemo(
     () => sheets.filter((s) => s.sourceType === 'google_sheet').length,
     [sheets]
   );
 
-  const availableNetworks = useMemo(
-    () => Array.from(new Set(sheets.map((s) => s.network).filter(Boolean))).sort(),
-    [sheets]
+  const latest2RangeLabel = useMemo(() => {
+    if (!summary.latestDataMonthKey) return 'Latest 2 Mo';
+    const prevKey = addMonthsKey(summary.latestDataMonthKey, -1);
+    return `${formatShortMonthKey(prevKey)} – ${formatShortMonthKey(summary.latestDataMonthKey)}`;
+  }, [summary.latestDataMonthKey]);
+
+  const latest1Label = useMemo(() => {
+    if (!summary.latestDataMonthKey) return 'Latest Month';
+    return formatShortMonthKey(summary.latestDataMonthKey);
+  }, [summary.latestDataMonthKey]);
+
+  const activeCohortLabel = useMemo(() => {
+    if (cohortScope === 'latest_2_months') {
+      return `Latest 2 Months (${latest2RangeLabel})`;
+    }
+    if (cohortScope === 'latest_1_month') {
+      return `Latest Month (${latest1Label})`;
+    }
+    return config.earliestJoinMonthKey
+      ? `Joined ${formatShortMonthKey(config.earliestJoinMonthKey)} onwards`
+      : 'All Joined Months';
+  }, [cohortScope, latest2RangeLabel, latest1Label, config.earliestJoinMonthKey]);
+
+  // Dynamic dropdown options derived from the current cohort candidates (with accurate counts)
+  const filterOptions = useMemo(() => {
+    const netCounts = new Map<string, number>();
+    const regCounts = new Map<string, number>();
+    const sheetCounts = new Map<
+      string,
+      { id: string; name: string; network: string; region: string; count: number }
+    >();
+    const monthCounts = new Map<
+      string,
+      { monthKey: string; monthLabel: string; count: number }
+    >();
+
+    for (const c of summary.candidates) {
+      netCounts.set(c.network, (netCounts.get(c.network) || 0) + 1);
+      regCounts.set(c.region, (regCounts.get(c.region) || 0) + 1);
+
+      const sh = sheetCounts.get(c.sheetId) || {
+        id: c.sheetId,
+        name: c.sheetName,
+        network: c.network,
+        region: c.region,
+        count: 0,
+      };
+      sh.count += 1;
+      sheetCounts.set(c.sheetId, sh);
+
+      const mo = monthCounts.get(c.joiningMonthKey) || {
+        monthKey: c.joiningMonthKey,
+        monthLabel: c.joiningMonthLabel,
+        count: 0,
+      };
+      mo.count += 1;
+      monthCounts.set(c.joiningMonthKey, mo);
+    }
+
+    return {
+      networks: Array.from(netCounts.entries())
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([value, count]) => ({ value, count })),
+      regions: Array.from(regCounts.entries())
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([value, count]) => ({ value, count })),
+      sheets: Array.from(sheetCounts.values()).sort((a, b) =>
+        a.name.localeCompare(b.name)
+      ),
+      months: Array.from(monthCounts.values()).sort((a, b) =>
+        b.monthKey.localeCompare(a.monthKey)
+      ),
+    };
+  }, [summary.candidates]);
+
+  // Auto-fallback invalid dropdown selections when cohort changes
+  const effectiveNetworkFilter = useMemo(
+    () =>
+      networkFilter === 'all' ||
+      filterOptions.networks.some((n) => n.value === networkFilter)
+        ? networkFilter
+        : 'all',
+    [networkFilter, filterOptions.networks]
   );
 
-  const availableRegions = useMemo(
-    () => Array.from(new Set(sheets.map((s) => s.region).filter(Boolean))).sort(),
-    [sheets]
+  const effectiveRegionFilter = useMemo(
+    () =>
+      regionFilter === 'all' ||
+      filterOptions.regions.some((r) => r.value === regionFilter)
+        ? regionFilter
+        : 'all',
+    [regionFilter, filterOptions.regions]
   );
 
-  // Apply dimension filters first so tab counts stay accurate
-  const dimensionFiltered = useMemo(() => {
+  const effectiveSheetFilter = useMemo(
+    () =>
+      sheetFilter === 'all' ||
+      filterOptions.sheets.some((s) => s.id === sheetFilter)
+        ? sheetFilter
+        : 'all',
+    [sheetFilter, filterOptions.sheets]
+  );
+
+  const effectiveCohortFilter = useMemo(
+    () =>
+      cohortFilter === 'all' ||
+      filterOptions.months.some((m) => m.monthKey === cohortFilter)
+        ? cohortFilter
+        : 'all',
+    [cohortFilter, filterOptions.months]
+  );
+
+  // Dimension + search filter (excluding statusTab and tierFilter first so tier & tab counts stay accurate)
+  const baseFiltered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return summary.candidates.filter((c) => {
-      if (networkFilter !== 'all' && c.network !== networkFilter) return false;
-      if (regionFilter !== 'all' && c.region !== regionFilter) return false;
-      if (sheetFilter !== 'all' && c.sheetId !== sheetFilter) return false;
-      if (cohortFilter !== 'all' && c.joiningMonthKey !== cohortFilter) return false;
-      if (tierFilter !== 'all') {
-        const hasTier =
-          config.awardMode === 'cumulative'
-            ? c.qualifiedTiers.some((t) => t.id === tierFilter)
-            : c.highestQualifiedTier?.id === tierFilter;
-        if (!hasTier) return false;
+      if (
+        effectiveNetworkFilter !== 'all' &&
+        c.network !== effectiveNetworkFilter
+      ) {
+        return false;
+      }
+      if (
+        effectiveRegionFilter !== 'all' &&
+        c.region !== effectiveRegionFilter
+      ) {
+        return false;
+      }
+      if (effectiveSheetFilter !== 'all' && c.sheetId !== effectiveSheetFilter) {
+        return false;
+      }
+      if (
+        effectiveCohortFilter !== 'all' &&
+        c.joiningMonthKey !== effectiveCohortFilter
+      ) {
+        return false;
+      }
+      if (onlyWithSales && c.sales30dUsd <= 0 && c.sales60dUsd <= 0) {
+        return false;
       }
       if (!q) return true;
+      const savedEmail = (customEmails[c.uid] || c.email || '').toLowerCase();
       return (
         c.publisherName.toLowerCase().includes(q) ||
         (c.publisherId && c.publisherId.toLowerCase().includes(q)) ||
-        (c.email && c.email.toLowerCase().includes(q)) ||
+        (savedEmail && savedEmail.includes(q)) ||
         c.network.toLowerCase().includes(q) ||
         c.region.toLowerCase().includes(q) ||
-        c.sheetName.toLowerCase().includes(q)
+        c.sheetName.toLowerCase().includes(q) ||
+        c.joiningMonthLabel.toLowerCase().includes(q) ||
+        c.joinDateDisplay.toLowerCase().includes(q) ||
+        (c.highestQualifiedTier &&
+          c.highestQualifiedTier.name.toLowerCase().includes(q)) ||
+        (c.earnedRewardLabel &&
+          c.earnedRewardLabel.toLowerCase().includes(q))
       );
     });
   }, [
     summary.candidates,
-    networkFilter,
-    regionFilter,
-    sheetFilter,
-    cohortFilter,
-    tierFilter,
+    effectiveNetworkFilter,
+    effectiveRegionFilter,
+    effectiveSheetFilter,
+    effectiveCohortFilter,
+    onlyWithSales,
     searchQuery,
-    config.awardMode,
+    customEmails,
   ]);
+
+  // Tier counts matching the current dimension & search filters
+  const tierOptionCounts = useMemo(() => {
+    const counts: Record<'tier_1' | 'tier_2' | 'tier_3', number> = {
+      tier_1: 0,
+      tier_2: 0,
+      tier_3: 0,
+    };
+    for (const c of baseFiltered) {
+      if (c.status !== 'eligible') continue;
+      if (config.awardMode === 'cumulative') {
+        for (const t of c.qualifiedTiers) counts[t.id]++;
+      } else if (c.highestQualifiedTier) {
+        counts[c.highestQualifiedTier.id]++;
+      }
+    }
+    return counts;
+  }, [baseFiltered, config.awardMode]);
+
+  const dimensionFiltered = useMemo(() => {
+    if (tierFilter === 'all') return baseFiltered;
+    return baseFiltered.filter((c) => {
+      if (c.status !== 'eligible') return false;
+      return config.awardMode === 'cumulative'
+        ? c.qualifiedTiers.some((t) => t.id === tierFilter)
+        : c.highestQualifiedTier?.id === tierFilter;
+    });
+  }, [baseFiltered, tierFilter, config.awardMode]);
 
   const tabCounts = useMemo(() => {
     let eligible = 0;
@@ -147,7 +312,7 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
   }, [dimensionFiltered]);
 
   const shownRows = useMemo(() => {
-    return dimensionFiltered.filter((c) => {
+    const filtered = dimensionFiltered.filter((c) => {
       if (statusTab === 'eligible') return c.status === 'eligible';
       if (statusTab === 'pending') {
         return c.status === 'eligible' && c.payoutStatus === 'pending';
@@ -157,12 +322,73 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
       }
       return true;
     });
-  }, [dimensionFiltered, statusTab]);
 
-  const updateTier = (
-    idx: 0 | 1 | 2,
-    patch: Partial<BonusTierConfig>
-  ) => {
+    if (sortBy === 'default') return filtered;
+
+    const dir = sortDir === 'asc' ? 1 : -1;
+
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'sales30d') {
+        if (a.sales30dUsd !== b.sales30dUsd) {
+          return (a.sales30dUsd - b.sales30dUsd) * dir;
+        }
+        if (a.sales60dUsd !== b.sales60dUsd) {
+          return (a.sales60dUsd - b.sales60dUsd) * dir;
+        }
+        return a.publisherName.localeCompare(b.publisherName);
+      }
+      if (sortBy === 'sales60d') {
+        if (a.sales60dUsd !== b.sales60dUsd) {
+          return (a.sales60dUsd - b.sales60dUsd) * dir;
+        }
+        if (a.sales30dUsd !== b.sales30dUsd) {
+          return (a.sales30dUsd - b.sales30dUsd) * dir;
+        }
+        return a.publisherName.localeCompare(b.publisherName);
+      }
+      if (sortBy === 'progress') {
+        if (a.progressToNextPct !== b.progressToNextPct) {
+          return (a.progressToNextPct - b.progressToNextPct) * dir;
+        }
+        if (a.sales60dUsd !== b.sales60dUsd) {
+          return (a.sales60dUsd - b.sales60dUsd) * dir;
+        }
+        return a.publisherName.localeCompare(b.publisherName);
+      }
+      if (sortBy === 'joined') {
+        const aDate = a.joinDateIso || `${a.joiningMonthKey}-00`;
+        const bDate = b.joinDateIso || `${b.joiningMonthKey}-00`;
+        const dCmp = aDate.localeCompare(bDate);
+        if (dCmp !== 0) return dCmp * dir;
+        if (b.sales60dUsd !== a.sales60dUsd) return b.sales60dUsd - a.sales60dUsd;
+        return a.publisherName.localeCompare(b.publisherName);
+      }
+      return 0;
+    });
+  }, [dimensionFiltered, statusTab, sortBy, sortDir]);
+
+  const toggleColumnSort = (col: Exclude<BonusSortKey, 'default'>) => {
+    setRowLimit(50);
+    if (sortBy === col) {
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortBy(col);
+      setSortDir('desc');
+    }
+  };
+
+  const renderSortIcon = (col: Exclude<BonusSortKey, 'default'>) => {
+    if (sortBy !== col) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-400" />;
+    }
+    return sortDir === 'desc' ? (
+      <ArrowDown className="w-3 h-3 text-blue-700" />
+    ) : (
+      <ArrowUp className="w-3 h-3 text-blue-700" />
+    );
+  };
+
+  const updateTier = (idx: 0 | 1 | 2, patch: Partial<BonusTierConfig>) => {
     const nextTiers = [...config.tiers] as [
       BonusTierConfig,
       BonusTierConfig,
@@ -174,10 +400,12 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
 
   const hasActiveFilters =
     tierFilter !== 'all' ||
-    networkFilter !== 'all' ||
-    regionFilter !== 'all' ||
-    sheetFilter !== 'all' ||
-    cohortFilter !== 'all' ||
+    effectiveNetworkFilter !== 'all' ||
+    effectiveRegionFilter !== 'all' ||
+    effectiveSheetFilter !== 'all' ||
+    effectiveCohortFilter !== 'all' ||
+    onlyWithSales ||
+    sortBy !== 'default' ||
     searchQuery.trim() !== '';
 
   const resetFilters = () => {
@@ -186,21 +414,35 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
     setRegionFilter('all');
     setSheetFilter('all');
     setCohortFilter('all');
+    setOnlyWithSales(false);
+    setSortBy('default');
+    setSortDir('desc');
     setSearchQuery('');
     setRowLimit(50);
   };
 
   const handleExport = () => {
     const parts: string[] = [];
+    parts.push(`Cohort: ${activeCohortLabel}`);
     parts.push(`View: ${statusTab}`);
     if (tierFilter !== 'all') parts.push(`Tier: ${tierFilter}`);
-    if (networkFilter !== 'all') parts.push(`Network: ${networkFilter}`);
-    if (regionFilter !== 'all') parts.push(`Region: ${regionFilter}`);
-    if (sheetFilter !== 'all') {
-      const sh = sheets.find((s) => s.id === sheetFilter);
-      parts.push(`Sheet: ${sh?.name || sheetFilter}`);
+    if (effectiveNetworkFilter !== 'all') {
+      parts.push(`Network: ${effectiveNetworkFilter}`);
     }
-    if (cohortFilter !== 'all') parts.push(`Cohort: ${cohortFilter}`);
+    if (effectiveRegionFilter !== 'all') {
+      parts.push(`Region: ${effectiveRegionFilter}`);
+    }
+    if (effectiveSheetFilter !== 'all') {
+      const sh = sheets.find((s) => s.id === effectiveSheetFilter);
+      parts.push(`Sheet: ${sh?.name || effectiveSheetFilter}`);
+    }
+    if (effectiveCohortFilter !== 'all') {
+      parts.push(`Join Month: ${effectiveCohortFilter}`);
+    }
+    if (onlyWithSales) parts.push('Sales > $0 only');
+    if (sortBy !== 'default') parts.push(`Sort: ${sortBy} (${sortDir})`);
+    if (searchQuery.trim()) parts.push(`Search: "${searchQuery.trim()}"`);
+
     exportBonusProgramExcel({
       rows: shownRows,
       summary,
@@ -260,7 +502,8 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
             />
           </div>
           <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-            {formatUsd(row.remainingUsdToNext)} left ({row.nextTier.windowType === '30d' ? '30d' : '2-mo'} target)
+            {formatUsd(row.remainingUsdToNext)} left (
+            {row.nextTier.windowType === '30d' ? '30d' : '2-mo'} target)
           </div>
         </div>
       );
@@ -274,7 +517,8 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
           </div>
           {row.nextTier && (
             <div className="text-[11px] text-slate-400 font-mono tabular-nums">
-              Reached {row.progressToNextPct}% of {formatUsd(row.nextTier.targetSalesUsd)}
+              Reached {row.progressToNextPct}% of{' '}
+              {formatUsd(row.nextTier.targetSalesUsd)}
             </div>
           )}
         </div>
@@ -296,8 +540,8 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
         </h2>
         <p className="text-sm text-slate-600 max-w-xl mx-auto">
           Connect your Google Sheets or upload CSVs to automatically track new
-          publishers who hit your 30-day or 2-month sales targets across your 3
-          bonus tiers.
+          publishers who joined in the latest 2 months and generated target
+          sales across your 3 bonus tiers.
         </p>
         <div className="pt-2">
           <button
@@ -322,8 +566,10 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
             New Publisher Bonus Program
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Evaluates every newly joined publisher across all connected sheets
-            automatically whenever your sheets sync or update.
+            Active Cohort:{' '}
+            <strong className="text-slate-800">{activeCohortLabel}</strong> ·
+            Only publishers who joined in this window and generated target sales
+            qualify automatically when sheets update.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -499,25 +745,53 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
           <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-4 text-xs">
             <div className="flex flex-wrap items-center gap-4">
               <label className="flex items-center gap-2 text-slate-600">
-                <span className="font-medium">Program Start Cohort</span>
+                <span className="font-medium">Eligible Cohort</span>
                 <select
-                  value={config.earliestJoinMonthKey}
-                  onChange={(e) =>
+                  aria-label="Eligible join cohort scope"
+                  value={cohortScope}
+                  onChange={(e) => {
+                    setRowLimit(50);
                     onChangeConfig({
                       ...config,
-                      earliestJoinMonthKey: e.target.value,
-                    })
-                  }
+                      cohortScope: e.target.value as BonusCohortScope,
+                    });
+                  }}
                   className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium cursor-pointer"
                 >
-                  <option value="">All Joined Months</option>
-                  {summary.availableJoinMonths.map((m) => (
-                    <option key={m.monthKey} value={m.monthKey}>
-                      {m.monthLabel} onwards
-                    </option>
-                  ))}
+                  <option value="latest_2_months">
+                    Latest 2 Months ({latest2RangeLabel})
+                  </option>
+                  <option value="latest_1_month">
+                    Latest Month Only ({latest1Label})
+                  </option>
+                  <option value="from_month">Custom Start Month...</option>
                 </select>
               </label>
+
+              {cohortScope === 'from_month' && (
+                <label className="flex items-center gap-2 text-slate-600">
+                  <span className="font-medium">From</span>
+                  <select
+                    aria-label="Program start month"
+                    value={config.earliestJoinMonthKey}
+                    onChange={(e) => {
+                      setRowLimit(50);
+                      onChangeConfig({
+                        ...config,
+                        earliestJoinMonthKey: e.target.value,
+                      });
+                    }}
+                    className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium cursor-pointer"
+                  >
+                    <option value="">All Joined Months</option>
+                    {summary.allJoinMonths.map((m) => (
+                      <option key={m.monthKey} value={m.monthKey}>
+                        {m.monthLabel} onwards
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
               <div className="flex items-center gap-2 text-slate-600">
                 <span className="font-medium">Award Mode</span>
@@ -553,9 +827,8 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
             </div>
 
             <span className="text-[11px] text-slate-500">
-              Note: Sheets with monthly tabs measure Month 1 (30d) or Month 1 +
-              Month 2 (2-mo); sheets with daily rows measure exact days from join
-              date.
+              Note: Monthly tabs evaluate Month 1 (30d) &amp; Month 1+2 (2-mo);
+              daily tabs evaluate exact 30/60 days from join date.
             </span>
           </div>
         </div>
@@ -584,7 +857,7 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
             {formatInt(summary.closeToTargetCount)}
           </div>
           <div className="mt-1.5 text-xs text-slate-500">
-            {summary.inProgressCount} additional new publishers in progress
+            {summary.inProgressCount} additional in cohort with activity
           </div>
         </div>
 
@@ -614,7 +887,8 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
             {formatUsd(summary.totalQualifiedSalesUsd)}
           </div>
           <div className="mt-1.5 text-xs text-slate-500">
-            Across {formatInt(summary.candidates.length)} tracked new publishers
+            {formatInt(summary.candidates.length)} joined in cohort ·{' '}
+            {formatInt(summary.withSalesCount)} generated sales
           </div>
         </div>
       </div>
@@ -691,18 +965,19 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                All Joined ({tabCounts.all})
+                All in Cohort ({tabCounts.all})
               </button>
             </div>
 
             <div className="text-xs text-slate-500 font-mono tabular-nums">
-              Showing {Math.min(rowLimit, shownRows.length)} of {shownRows.length}
+              Showing {Math.min(rowLimit, shownRows.length)} of{' '}
+              {shownRows.length}
             </div>
           </div>
 
-          {/* Dimension Filters & Search */}
+          {/* Dimension Filters, Search & Sort */}
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <div className="relative min-w-[200px] flex-1 max-w-xs">
+            <div className="relative min-w-[210px] flex-1 max-w-xs">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
@@ -711,7 +986,7 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
                   setSearchQuery(e.target.value);
                   setRowLimit(50);
                 }}
-                placeholder="Search publisher, ID, sheet..."
+                placeholder="Search publisher, ID, email, region..."
                 className="w-full h-8 pl-8 pr-3 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-600"
               />
             </div>
@@ -719,76 +994,145 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
             <select
               aria-label="Filter by bonus tier"
               value={tierFilter}
-              onChange={(e) =>
-                setTierFilter(
-                  e.target.value as 'all' | 'tier_1' | 'tier_2' | 'tier_3'
-                )
-              }
+              onChange={(e) => {
+                const next = e.target.value as
+                  | 'all'
+                  | 'tier_1'
+                  | 'tier_2'
+                  | 'tier_3';
+                setTierFilter(next);
+                setRowLimit(50);
+                if (next !== 'all' && statusTab === 'in_progress') {
+                  setStatusTab('eligible');
+                }
+              }}
               className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
             >
               <option value="all">All Bonus Tiers</option>
               {config.tiers.map((t, i) => (
                 <option key={t.id} value={t.id}>
-                  Bonus {i + 1}: {t.name}
+                  B{i + 1}: {t.name} ({tierOptionCounts[t.id]})
                 </option>
               ))}
             </select>
 
             <select
               aria-label="Filter by network"
-              value={networkFilter}
-              onChange={(e) => setNetworkFilter(e.target.value)}
+              value={effectiveNetworkFilter}
+              onChange={(e) => {
+                setNetworkFilter(e.target.value);
+                setRowLimit(50);
+              }}
               className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
             >
-              <option value="all">All Networks</option>
-              {availableNetworks.map((n) => (
-                <option key={n} value={n}>
-                  {n}
+              <option value="all">
+                All Networks ({filterOptions.networks.length})
+              </option>
+              {filterOptions.networks.map((n) => (
+                <option key={n.value} value={n.value}>
+                  {n.value} ({n.count})
                 </option>
               ))}
             </select>
 
             <select
               aria-label="Filter by region"
-              value={regionFilter}
-              onChange={(e) => setRegionFilter(e.target.value)}
+              value={effectiveRegionFilter}
+              onChange={(e) => {
+                setRegionFilter(e.target.value);
+                setRowLimit(50);
+              }}
               className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
             >
-              <option value="all">All Regions</option>
-              {availableRegions.map((r) => (
-                <option key={r} value={r}>
-                  {r}
+              <option value="all">
+                All Regions ({filterOptions.regions.length})
+              </option>
+              {filterOptions.regions.map((r) => (
+                <option key={r.value} value={r.value}>
+                  {r.value} ({r.count})
                 </option>
               ))}
             </select>
 
             <select
               aria-label="Filter by sheet"
-              value={sheetFilter}
-              onChange={(e) => setSheetFilter(e.target.value)}
-              className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer max-w-[220px]"
+              value={effectiveSheetFilter}
+              onChange={(e) => {
+                setSheetFilter(e.target.value);
+                setRowLimit(50);
+              }}
+              className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer max-w-[230px]"
             >
-              <option value="all">All Sheets ({sheets.length})</option>
-              {sheets.map((s) => (
+              <option value="all">
+                All Sheets ({filterOptions.sheets.length})
+              </option>
+              {filterOptions.sheets.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} ({s.network} {s.region})
+                  {s.name} ({s.count})
                 </option>
               ))}
             </select>
 
             <select
               aria-label="Filter by joining month"
-              value={cohortFilter}
-              onChange={(e) => setCohortFilter(e.target.value)}
+              value={effectiveCohortFilter}
+              onChange={(e) => {
+                setCohortFilter(e.target.value);
+                setRowLimit(50);
+              }}
               className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
             >
-              <option value="all">All Join Months</option>
-              {summary.availableJoinMonths.map((m) => (
+              <option value="all">All Cohort Months</option>
+              {filterOptions.months.map((m) => (
                 <option key={m.monthKey} value={m.monthKey}>
-                  {m.monthLabel}
+                  {m.monthLabel} ({m.count})
                 </option>
               ))}
             </select>
+
+            <select
+              aria-label="Sort publishers"
+              value={sortBy === 'default' ? 'default' : `${sortBy}:${sortDir}`}
+              onChange={(e) => {
+                const val = e.target.value;
+                setRowLimit(50);
+                if (val === 'default') {
+                  setSortBy('default');
+                  setSortDir('desc');
+                } else {
+                  const [k, d] = val.split(':') as [
+                    Exclude<BonusSortKey, 'default'>,
+                    BonusSortDir,
+                  ];
+                  setSortBy(k);
+                  setSortDir(d);
+                }
+              }}
+              className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
+            >
+              <option value="default">Sort: Status &amp; Tier</option>
+              <option value="sales30d:desc">30d / Mo 1 Sales (High → Low)</option>
+              <option value="sales30d:asc">30d / Mo 1 Sales (Low → High)</option>
+              <option value="sales60d:desc">2-Mo / 60d Sales (High → Low)</option>
+              <option value="sales60d:asc">2-Mo / 60d Sales (Low → High)</option>
+              <option value="joined:desc">Joined (Newest First)</option>
+              <option value="joined:asc">Joined (Oldest First)</option>
+              <option value="progress:desc">Target Progress (High → Low)</option>
+              <option value="progress:asc">Target Progress (Low → High)</option>
+            </select>
+
+            <label className="inline-flex items-center gap-1.5 h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-700 font-medium cursor-pointer whitespace-nowrap select-none">
+              <input
+                type="checkbox"
+                checked={onlyWithSales}
+                onChange={(e) => {
+                  setOnlyWithSales(e.target.checked);
+                  setRowLimit(50);
+                }}
+                className="rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer"
+              />
+              Sales &gt; $0 only
+            </label>
 
             {hasActiveFilters && (
               <button
@@ -807,15 +1151,93 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
                 <th className="py-2.5 px-4">Publisher</th>
-                <th className="py-2.5 px-3 whitespace-nowrap">Joined</th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap">
-                  30 Days / Month 1
+                <th
+                  className="py-2.5 px-3 whitespace-nowrap"
+                  aria-sort={
+                    sortBy === 'joined'
+                      ? sortDir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleColumnSort('joined')}
+                    title="Sort by join date / month (Newest ↔ Oldest)"
+                    className={`inline-flex items-center gap-1 cursor-pointer hover:text-slate-900 ${
+                      sortBy === 'joined' ? 'text-blue-700' : ''
+                    }`}
+                  >
+                    Joined
+                    {renderSortIcon('joined')}
+                  </button>
                 </th>
-                <th className="py-2.5 px-3 text-right whitespace-nowrap">
-                  2 Months / 60 Days
+                <th
+                  className="py-2.5 px-3 text-right whitespace-nowrap"
+                  aria-sort={
+                    sortBy === 'sales30d'
+                      ? sortDir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleColumnSort('sales30d')}
+                    title="Sort 30 Days / Month 1 sales (High ↔ Low)"
+                    className={`inline-flex items-center justify-end gap-1 ml-auto cursor-pointer hover:text-slate-900 ${
+                      sortBy === 'sales30d' ? 'text-blue-700' : ''
+                    }`}
+                  >
+                    30 Days / Month 1
+                    {renderSortIcon('sales30d')}
+                  </button>
                 </th>
-                <th className="py-2.5 px-3 whitespace-nowrap">
-                  Bonus Eligibility &amp; Progress
+                <th
+                  className="py-2.5 px-3 text-right whitespace-nowrap"
+                  aria-sort={
+                    sortBy === 'sales60d'
+                      ? sortDir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleColumnSort('sales60d')}
+                    title="Sort 2 Months / 60 Days sales (High ↔ Low)"
+                    className={`inline-flex items-center justify-end gap-1 ml-auto cursor-pointer hover:text-slate-900 ${
+                      sortBy === 'sales60d' ? 'text-blue-700' : ''
+                    }`}
+                  >
+                    2 Months / 60 Days
+                    {renderSortIcon('sales60d')}
+                  </button>
+                </th>
+                <th
+                  className="py-2.5 px-3 whitespace-nowrap"
+                  aria-sort={
+                    sortBy === 'progress'
+                      ? sortDir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleColumnSort('progress')}
+                    title="Sort by target progress % (High ↔ Low)"
+                    className={`inline-flex items-center gap-1 cursor-pointer hover:text-slate-900 ${
+                      sortBy === 'progress' ? 'text-blue-700' : ''
+                    }`}
+                  >
+                    Bonus Eligibility &amp; Progress
+                    {renderSortIcon('progress')}
+                  </button>
                 </th>
                 <th className="py-2.5 px-3 whitespace-nowrap">Payout Status</th>
                 <th className="py-2.5 px-4 text-right whitespace-nowrap">
@@ -832,24 +1254,37 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
                   >
                     {summary.candidates.length === 0 ? (
                       <>
-                        No publishers with a Join Date found in the connected
-                        sheets yet. Sync sheets containing a{' '}
-                        <strong>Date of Joining</strong> /{' '}
-                        <strong>Partner Details</strong> tab or{' '}
-                        <strong>New Publisher</strong> markers to evaluate bonus
-                        eligibility automatically.
+                        No newly joined publishers found in{' '}
+                        <strong>{activeCohortLabel}</strong>. Check that your
+                        sheets include <strong>Date of Joining</strong> /{' '}
+                        <strong>Partner Details</strong> for these months, or
+                        switch <strong>Eligible Cohort</strong> above to include
+                        earlier months.
                       </>
                     ) : (
                       <>
-                        No publishers match the current bonus filter. Try
-                        switching to{' '}
-                        <button
-                          type="button"
-                          onClick={() => setStatusTab('all')}
-                          className="text-blue-700 font-semibold hover:underline cursor-pointer"
-                        >
-                          All Joined ({tabCounts.all})
-                        </button>{' '}
+                        No publishers in <strong>{activeCohortLabel}</strong>{' '}
+                        match the current filter. Try{' '}
+                        {hasActiveFilters ? (
+                          <button
+                            type="button"
+                            onClick={resetFilters}
+                            className="text-blue-700 font-semibold hover:underline cursor-pointer"
+                          >
+                            resetting filters
+                          </button>
+                        ) : (
+                          <>
+                            switching to{' '}
+                            <button
+                              type="button"
+                              onClick={() => setStatusTab('all')}
+                              className="text-blue-700 font-semibold hover:underline cursor-pointer"
+                            >
+                              All in Cohort ({tabCounts.all})
+                            </button>
+                          </>
+                        )}{' '}
                         or adjusting the 3 bonus tier targets above.
                       </>
                     )}
@@ -887,7 +1322,9 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
                         </div>
                         {contacted && (
                           <div className="text-[11px] text-blue-700 mt-0.5">
-                            Emailed {contacted.emailedDate || contacted.contactedAt.slice(0, 10)}
+                            Emailed{' '}
+                            {contacted.emailedDate ||
+                              contacted.contactedAt.slice(0, 10)}
                           </div>
                         )}
                       </td>

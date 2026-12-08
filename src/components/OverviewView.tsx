@@ -644,7 +644,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="text-slate-700">
             <strong className="text-slate-900">
-              New Publisher Bonus Program:
+              New Publisher Bonus Program (Latest Cohort):
             </strong>{' '}
             <span className="font-mono tabular-nums font-semibold text-emerald-700">
               {formatInt(bonusEligibleCount)} eligible
