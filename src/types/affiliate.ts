@@ -200,3 +200,46 @@ export interface FxRatesConfig {
   GBP: number;
   CAD: number;
 }
+
+export type BonusWindowType = '30d' | '60d';
+
+export interface BonusTierConfig {
+  id: 'tier_1' | 'tier_2' | 'tier_3';
+  name: string;
+  targetSalesUsd: number;
+  windowType: BonusWindowType;
+  bonusReward: string;
+  enabled: boolean;
+}
+
+export interface BonusProgramConfig {
+  tiers: [BonusTierConfig, BonusTierConfig, BonusTierConfig];
+  earliestJoinMonthKey: string;
+  awardMode: 'highest' | 'cumulative';
+}
+
+export type BonusPayoutStatus = 'pending' | 'approved' | 'paid';
+
+export interface BonusPayoutRecord {
+  status: BonusPayoutStatus;
+  updatedAt: string;
+  note?: string;
+}
+
+export interface BonusEmailContext {
+  status: 'eligible' | 'close_to_target' | 'in_progress' | 'missed' | 'no_activity';
+  joinDateDisplay: string;
+  joiningMonthLabel: string;
+  qualifiedTierName?: string;
+  bonusRewardEarned?: string;
+  qualifiedTiersNames: string[];
+  windowUsedLabel: string;
+  achievedSalesLocal: number;
+  achievedSalesUsd: number;
+  currency: string;
+  nextTierName?: string;
+  nextTierReward?: string;
+  nextTierTargetUsd?: number;
+  remainingUsd?: number;
+}
+

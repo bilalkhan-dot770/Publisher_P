@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BonusEmailContext,
   OutreachRecord,
   OutreachStatus,
   PublisherInsight,
@@ -19,6 +20,7 @@ import {
   formatCurrency,
   formatInt,
 } from '../utils/analyzer';
+import { buildBonusOutreachTemplate } from '../utils/bonusProgram';
 import {
   buildSafeComposeUrl,
   buildSafeMailtoUrl,
@@ -30,6 +32,7 @@ import {
 interface OutreachDrawerProps {
   publisher: PublisherInsight | null;
   threeMonthStatus?: ThreeMonthStatus | null;
+  bonusContext?: BonusEmailContext | null;
   outreachRecord?: OutreachRecord;
   customEmail?: string;
   onSaveEmail: (uid: string, email: string) => void;
@@ -44,6 +47,7 @@ interface OutreachDrawerProps {
 export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
   publisher,
   threeMonthStatus,
+  bonusContext,
   outreachRecord,
   customEmail,
   onSaveEmail,
@@ -79,22 +83,29 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
     );
     setFollowUpDate(outreachRecord?.followUpDate || '');
     setStatus(outreachRecord?.status || 'sent');
-    const draft = threeMonthStatus
-      ? buildThreeMonthOutreachTemplate(publisher, threeMonthStatus, {
+    const draft = bonusContext
+      ? buildBonusOutreachTemplate(publisher, bonusContext, {
           promoCode,
           commissionBump,
           senderName,
           includePerformanceTable: includeTable,
         })
-      : buildOutreachTemplate(publisher, {
-          promoCode,
-          commissionBump,
-          senderName,
-          includePerformanceTable: includeTable,
-        });
+      : threeMonthStatus
+        ? buildThreeMonthOutreachTemplate(publisher, threeMonthStatus, {
+            promoCode,
+            commissionBump,
+            senderName,
+            includePerformanceTable: includeTable,
+          })
+        : buildOutreachTemplate(publisher, {
+            promoCode,
+            commissionBump,
+            senderName,
+            includePerformanceTable: includeTable,
+          });
     setSubject(draft.subject);
     setBody(draft.body);
-  }, [publisher, threeMonthStatus, customEmail, outreachRecord]);
+  }, [publisher, threeMonthStatus, bonusContext, customEmail, outreachRecord]);
 
   const regenerateDraft = (
     nextSender: string,
@@ -103,19 +114,26 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
     nextIncludeTable = includeTable
   ) => {
     if (!publisher) return;
-    const draft = threeMonthStatus
-      ? buildThreeMonthOutreachTemplate(publisher, threeMonthStatus, {
+    const draft = bonusContext
+      ? buildBonusOutreachTemplate(publisher, bonusContext, {
           senderName: nextSender,
           promoCode: nextPromo,
           commissionBump: nextBump,
           includePerformanceTable: nextIncludeTable,
         })
-      : buildOutreachTemplate(publisher, {
-          senderName: nextSender,
-          promoCode: nextPromo,
-          commissionBump: nextBump,
-          includePerformanceTable: nextIncludeTable,
-        });
+      : threeMonthStatus
+        ? buildThreeMonthOutreachTemplate(publisher, threeMonthStatus, {
+            senderName: nextSender,
+            promoCode: nextPromo,
+            commissionBump: nextBump,
+            includePerformanceTable: nextIncludeTable,
+          })
+        : buildOutreachTemplate(publisher, {
+            senderName: nextSender,
+            promoCode: nextPromo,
+            commissionBump: nextBump,
+            includePerformanceTable: nextIncludeTable,
+          });
     setSubject(draft.subject);
     setBody(draft.body);
   };
@@ -253,14 +271,32 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
           {/* Diagnosis Summary */}
           <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 flex items-start justify-between gap-3">
             <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-slate-900">
-                Why flagged: {publisher.reasonSummary}
-              </div>
-              <p className="text-xs text-slate-600">
-                Recommended next step: {publisher.recommendedAction}
-              </p>
+              {bonusContext ? (
+                <>
+                  <div className="text-xs font-semibold text-slate-900">
+                    {bonusContext.status === 'eligible'
+                      ? `Bonus Unlocked: ${bonusContext.qualifiedTierName} — ${bonusContext.bonusRewardEarned}`
+                      : bonusContext.nextTierName
+                        ? `Bonus Target: ${bonusContext.nextTierName} (${bonusContext.nextTierReward})`
+                        : 'New Publisher Bonus Program'}
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    Joined {bonusContext.joinDateDisplay} · {bonusContext.windowUsedLabel} sales:{' '}
+                    {formatCurrency(bonusContext.achievedSalesLocal, bonusContext.currency)}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="text-xs font-semibold text-slate-900">
+                    Why flagged: {publisher.reasonSummary}
+                  </div>
+                  <p className="text-xs text-slate-600">
+                    Recommended next step: {publisher.recommendedAction}
+                  </p>
+                </>
+              )}
             </div>
-            {onInspectPublisher && (
+            {onInspectPublisher && publisher.history.length > 0 && (
               <button
                 type="button"
                 onClick={() => {
@@ -275,6 +311,7 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
           </div>
 
           {/* Month-by-Month History */}
+          {publisher.history.length > 0 && (
           <div>
             <h3 className="text-xs font-semibold text-slate-700 mb-2.5">
               Monthly Performance History
@@ -331,6 +368,7 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
               </table>
             </div>
           </div>
+          )}
 
           {/* Email Composer */}
           <div className="space-y-3 pt-2 border-t border-slate-200">

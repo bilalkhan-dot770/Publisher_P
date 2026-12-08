@@ -7,6 +7,7 @@ import {
 import { getRateToUsd } from '../components/UsdSummaryView';
 
 export type EventScopeMode = 'exact' | 'window' | 'month';
+export type EventBreakdownMode = 'region' | 'network_region';
 
 export interface SpecialEventDef {
   id: string;
@@ -413,6 +414,8 @@ export type EventDataSource =
 
 export interface EventRegionMetric {
   region: string;
+  baseRegion: string;
+  network?: string;
   currency: string;
   eventDate: string;
   prevYearEventDate: string;
@@ -441,6 +444,8 @@ export interface EventRegionMetric {
 
 export interface EventTopPublisher {
   uid: string;
+  sheetId: string;
+  sheetName: string;
   publisherName: string;
   publisherId?: string;
   region: string;
@@ -466,6 +471,8 @@ export interface EventTopPublisher {
 // a dropped publisher (current $0, prev > $0) reads -100%.
 export interface EventTopPublisherYoY {
   uid: string;
+  sheetId: string;
+  sheetName: string;
   publisherName: string;
   publisherId?: string;
   region: string;
@@ -600,6 +607,7 @@ export function buildEventRegionComparison(params: {
   scope: EventScopeMode;
   overrides: EventDateOverrides;
   fxRates: FxRatesConfig;
+  breakdown?: EventBreakdownMode;
 }): {
   regions: EventRegionMetric[];
   topPublishers: EventTopPublisher[];
@@ -632,6 +640,7 @@ export function buildEventRegionComparison(params: {
     scope,
     overrides,
     fxRates,
+    breakdown = 'region',
   } = params;
 
   // Index daily rows by sheetId
@@ -648,28 +657,42 @@ export function buildEventRegionComparison(params: {
     }
   }
 
-  // Group sheets by region
-  const sheetsByRegion = new Map<string, LinkedSheet[]>();
+  // Group sheets either by Region (combined across networks) or by Network + Region (separate)
+  const sheetsByGroup = new Map<
+    string,
+    { baseRegion: string; network?: string; groupSheets: LinkedSheet[] }
+  >();
   for (const s of sheets) {
-    const reg = (s.region || 'Global').trim() || 'Global';
-    const list = sheetsByRegion.get(reg) || [];
-    list.push(s);
-    sheetsByRegion.set(reg, list);
+    const baseRegion = (s.region || 'Global').trim() || 'Global';
+    const net = (s.network || 'Other').trim() || 'Other';
+    const groupKey =
+      breakdown === 'network_region' ? `${net} ${baseRegion}` : baseRegion;
+    const existing = sheetsByGroup.get(groupKey);
+    if (existing) {
+      existing.groupSheets.push(s);
+    } else {
+      sheetsByGroup.set(groupKey, {
+        baseRegion,
+        network: breakdown === 'network_region' ? net : undefined,
+        groupSheets: [s],
+      });
+    }
   }
 
   const rawRegions: Omit<EventRegionMetric, 'sharePct'>[] = [];
 
-  for (const [region, regSheets] of sheetsByRegion.entries()) {
+  for (const [groupKey, groupInfo] of sheetsByGroup.entries()) {
+    const { baseRegion, network, groupSheets: regSheets } = groupInfo;
     const eventDate = resolveEventDateForRegion(
       eventDef,
       year,
-      region,
+      baseRegion,
       overrides
     );
     const prevYearEventDate = resolveEventDateForRegion(
       eventDef,
       year - 1,
-      region,
+      baseRegion,
       overrides
     );
     const windowStart =
@@ -764,7 +787,9 @@ export function buildEventRegionComparison(params: {
         : null;
 
     rawRegions.push({
-      region,
+      region: groupKey,
+      baseRegion,
+      network,
       currency: regSheets[0]?.currency || '$',
       eventDate,
       prevYearEventDate,
@@ -772,7 +797,9 @@ export function buildEventRegionComparison(params: {
       windowEnd,
       dataSource: curSource,
       prevDataSource: prevSource,
-      sheetNames: regSheets.map((s) => `${s.network} (${s.name})`),
+      sheetNames: regSheets.map((s) =>
+        breakdown === 'network_region' ? s.name : `${s.network} (${s.name})`
+      ),
       localRevenue,
       usdRevenue,
       usdCommission,
@@ -835,7 +862,7 @@ export function buildEventRegionComparison(params: {
           : regMetric.prevDataSource === 'month_fallback'
             ? `${year - 1}-${regMetric.eventDate.slice(5, 7)}`
             : regMetric.prevYearEventDate.slice(0, 7);
-      const regSheets = sheetsByRegion.get(regMetric.region) || [];
+      const regSheets = sheetsByGroup.get(regMetric.region)?.groupSheets || [];
       const allowedDates =
         scope === 'window'
           ? getWindowDatesSet(
@@ -861,9 +888,11 @@ export function buildEventRegionComparison(params: {
             const ins = insightBySheetPub.get(key);
             const cur = topPubMap.get(key) || {
               uid: ins?.uid || `${s.id}::evt::${d.publisherId || pName}`,
+              sheetId: s.id,
+              sheetName: s.name,
               publisherName: pName,
               publisherId: d.publisherId || ins?.publisherId,
-              region: regMetric.region,
+              region: regMetric.baseRegion,
               network: s.network,
               currency: s.currency,
               localRevenue: 0,
@@ -894,9 +923,11 @@ export function buildEventRegionComparison(params: {
             const ins = insightBySheetPub.get(key);
             const cur = topPubMap.get(key) || {
               uid: ins?.uid || `${s.id}::${p.publisherKey}`,
+              sheetId: s.id,
+              sheetName: s.name,
               publisherName: p.publisherName,
               publisherId: p.publisherId || ins?.publisherId,
-              region: regMetric.region,
+              region: regMetric.baseRegion,
               network: s.network,
               currency: s.currency,
               localRevenue: 0,
@@ -931,17 +962,19 @@ export function buildEventRegionComparison(params: {
   const prevTopPublishers = buildTopPublishers('prev');
 
   // Merge both years into one row per publisher (matched by publisher id
-  // — falling back to the name — within the same region + network), so the
+  // — falling back to the name — within the same sheet), so the
   // Top Publishers table can show this year over last year in every row.
   // Default order is current-year sales descending; publishers that
   // dropped to $0 this year sink to the bottom, ordered by prior-year
   // sales descending.
   const yoyKey = (p: EventTopPublisher) =>
-    `${p.region}::${p.network}::${(p.publisherId || p.publisherName).toLowerCase().trim()}`;
+    `${p.sheetId}::${(p.publisherId || p.publisherName).toLowerCase().trim()}`;
   const mergedMap = new Map<string, EventTopPublisherYoY>();
   for (const p of topPublishers) {
     mergedMap.set(yoyKey(p), {
       uid: p.uid,
+      sheetId: p.sheetId,
+      sheetName: p.sheetName,
       publisherName: p.publisherName,
       publisherId: p.publisherId,
       region: p.region,
@@ -969,6 +1002,8 @@ export function buildEventRegionComparison(params: {
     } else {
       mergedMap.set(key, {
         uid: p.uid,
+        sheetId: p.sheetId,
+        sheetName: p.sheetName,
         publisherName: p.publisherName,
         publisherId: p.publisherId,
         region: p.region,
@@ -1051,9 +1086,19 @@ export function buildBestRegionPerEvent(params: {
   fxRates: FxRatesConfig;
   /** Only sheets of this network (e.g. 'CJ'); all networks when omitted. */
   network?: string;
+  breakdown?: EventBreakdownMode;
 }): BestRegionEventRow[] {
-  const { sheets, manualDailyRows, events, years, scope, overrides, fxRates, network } =
-    params;
+  const {
+    sheets,
+    manualDailyRows,
+    events,
+    years,
+    scope,
+    overrides,
+    fxRates,
+    network,
+    breakdown = 'region',
+  } = params;
   // A region can span several networks (US is on both Impact and CJ), so
   // the table can narrow to one network to compare them sheet by sheet.
   const filteredSheets =
@@ -1076,6 +1121,7 @@ export function buildBestRegionPerEvent(params: {
         scope,
         overrides,
         fxRates,
+        breakdown,
       });
       return {
         year,

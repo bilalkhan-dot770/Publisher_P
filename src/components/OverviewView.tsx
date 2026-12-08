@@ -37,6 +37,10 @@ interface OverviewViewProps {
   newJoinedCountLatest?: number;
   newJoinedMonthLabel?: string;
   newJoinedTotal?: number;
+  bonusEligibleCount?: number;
+  bonusPendingCount?: number;
+  bonusCloseCount?: number;
+  onOpenBonuses?: () => void;
   /** FX rates used to convert every sheet's money figures to USD. When
       omitted, the app's default rates are used. */
   fxRates?: FxRatesConfig;
@@ -58,6 +62,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   newJoinedCountLatest,
   newJoinedMonthLabel,
   newJoinedTotal,
+  bonusEligibleCount = 0,
+  bonusPendingCount = 0,
+  bonusCloseCount = 0,
+  onOpenBonuses,
   fxRates = DEFAULT_FX_RATES,
 }) => {
   const [hoveredMonthKey, setHoveredMonthKey] = useState<string | null>(null);
@@ -631,6 +639,39 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </p>
         </button>
       </div>
+
+      {onOpenBonuses && (bonusEligibleCount > 0 || bonusCloseCount > 0) && (
+        <div className="bg-white border border-slate-200 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="text-slate-700">
+            <strong className="text-slate-900">
+              New Publisher Bonus Program:
+            </strong>{' '}
+            <span className="font-mono tabular-nums font-semibold text-emerald-700">
+              {formatInt(bonusEligibleCount)} eligible
+            </span>
+            {bonusPendingCount > 0 && (
+              <span> ({formatInt(bonusPendingCount)} pending payout)</span>
+            )}
+            {bonusCloseCount > 0 && (
+              <span>
+                {' '}
+                ·{' '}
+                <span className="font-mono tabular-nums font-semibold text-amber-700">
+                  {formatInt(bonusCloseCount)} close to target
+                </span>
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onOpenBonuses}
+            className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline whitespace-nowrap cursor-pointer"
+          >
+            Review Bonus Program
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Main Chart + Inspecting Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

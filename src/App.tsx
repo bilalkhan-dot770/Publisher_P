@@ -3,6 +3,7 @@ import { User } from 'firebase/auth';
 import { RefreshCw } from 'lucide-react';
 import { ActionQueueView } from './components/ActionQueueView';
 import { AddSheetModal } from './components/AddSheetModal';
+import { BonusProgramView } from './components/BonusProgramView';
 import { EventsView } from './components/EventsView';
 import { FilterToolbar, RevenueTierFilter } from './components/FilterToolbar';
 import { MonthlyTrendsView } from './components/MonthlyTrendsView';
@@ -27,6 +28,10 @@ import {
   syncGoogleSpreadsheet,
 } from './services/sheetsApi';
 import {
+  BonusEmailContext,
+  BonusPayoutRecord,
+  BonusPayoutStatus,
+  BonusProgramConfig,
   CURRENT_PARSER_VERSION,
   FxRatesConfig,
   LinkedSheet,
@@ -36,6 +41,13 @@ import {
   ThresholdConfig,
 } from './types/affiliate';
 import { analyzePublishers, DEFAULT_THRESHOLDS } from './utils/analyzer';
+import {
+  evaluateBonusProgram,
+  loadBonusPayouts,
+  loadBonusProgramConfig,
+  saveBonusPayouts,
+  saveBonusProgramConfig,
+} from './utils/bonusProgram';
 import { buildNewJoinedPublishers } from './utils/newPublishers';
 import { ThreeMonthStatus } from './utils/threeMonthAnalysis';
 
@@ -160,6 +172,12 @@ export default function App() {
   const [fxRates, setFxRates] = useState<FxRatesConfig>(() =>
     loadSavedJson(STORAGE_FX_KEY, DEFAULT_FX_RATES)
   );
+  const [bonusConfig, setBonusConfig] = useState<BonusProgramConfig>(() =>
+    loadBonusProgramConfig()
+  );
+  const [bonusPayouts, setBonusPayouts] = useState<
+    Record<string, BonusPayoutRecord>
+  >(() => loadBonusPayouts());
 
   // Filters
   const [selectedNetwork, setSelectedNetwork] = useState<string>('all');
@@ -187,6 +205,8 @@ export default function App() {
     useState<PublisherInsight | null>(null);
   const [activeOutreach3MStatus, setActiveOutreach3MStatus] =
     useState<ThreeMonthStatus | null>(null);
+  const [activeOutreachBonusCtx, setActiveOutreachBonusCtx] =
+    useState<BonusEmailContext | null>(null);
   const [inspectedPublisherUid, setInspectedPublisherUid] = useState<
     string | null
   >(null);
@@ -244,6 +264,14 @@ export default function App() {
       // ignore
     }
   }, [fxRates]);
+
+  useEffect(() => {
+    saveBonusProgramConfig(bonusConfig);
+  }, [bonusConfig]);
+
+  useEffect(() => {
+    saveBonusPayouts(bonusPayouts);
+  }, [bonusPayouts]);
 
   const handleGoogleLogin = useCallback(async (): Promise<boolean> => {
     setIsLoggingIn(true);
@@ -551,6 +579,19 @@ export default function App() {
     [sheets, thresholds]
   );
 
+  // Auto-evaluate New Publisher Bonus Program across all sheets whenever sheets sync or rules change
+  const bonusSummary = useMemo(
+    () =>
+      evaluateBonusProgram({
+        sheets,
+        insights: fullHistoryInsights,
+        fxRates,
+        config: bonusConfig,
+        payouts: bonusPayouts,
+      }),
+    [sheets, fullHistoryInsights, fxRates, bonusConfig, bonusPayouts]
+  );
+
   // Month-by-month New Publishers Joined across all sheets (including 0-sale directory partners)
   const joinedPublishersData = useMemo(
     () =>
@@ -703,6 +744,25 @@ export default function App() {
     });
   };
 
+  const handleUpdateBonusPayout = useCallback(
+    (payoutKey: string, status: BonusPayoutStatus) => {
+      setBonusPayouts((prev) => ({
+        ...prev,
+        [payoutKey]: {
+          status,
+          updatedAt: new Date().toISOString().slice(0, 10),
+        },
+      }));
+    },
+    []
+  );
+
+  const handleOpenStandardOutreach = useCallback((pub: PublisherInsight) => {
+    setActiveOutreach3MStatus(null);
+    setActiveOutreachBonusCtx(null);
+    setActiveOutreachPub(pub);
+  }, []);
+
   const handleExportBackup = useCallback(() => {
     const payload = {
       version: 1,
@@ -712,6 +772,8 @@ export default function App() {
       customEmails,
       thresholds,
       fxRates,
+      bonusConfig,
+      bonusPayouts,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json;charset=utf-8;',
@@ -724,7 +786,7 @@ export default function App() {
       .slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [sheets, outreachMap, customEmails, thresholds, fxRates]);
+  }, [sheets, outreachMap, customEmails, thresholds, fxRates, bonusConfig, bonusPayouts]);
 
   const handleImportBackupFile = useCallback(
     async (file: File): Promise<string> => {
@@ -735,6 +797,8 @@ export default function App() {
         customEmails?: Record<string, string>;
         thresholds?: ThresholdConfig;
         fxRates?: FxRatesConfig;
+        bonusConfig?: BonusProgramConfig;
+        bonusPayouts?: Record<string, BonusPayoutRecord>;
       };
       try {
         parsed = JSON.parse(text);
@@ -756,6 +820,12 @@ export default function App() {
       }
       if (parsed.fxRates && typeof parsed.fxRates === 'object') {
         setFxRates(parsed.fxRates);
+      }
+      if (parsed.bonusConfig && typeof parsed.bonusConfig === 'object') {
+        setBonusConfig(parsed.bonusConfig);
+      }
+      if (parsed.bonusPayouts && typeof parsed.bonusPayouts === 'object') {
+        setBonusPayouts(parsed.bonusPayouts);
       }
       const outreachCount = parsed.outreachMap
         ? Object.keys(parsed.outreachMap).length
@@ -787,6 +857,7 @@ export default function App() {
 
       {activeTab !== 'publisher' &&
         activeTab !== 'usd' &&
+        activeTab !== 'bonuses' &&
         activeTab !== 'outreach' && (
           <FilterToolbar
             sheets={sheets}
@@ -867,7 +938,7 @@ export default function App() {
             onChangeMonth={handleSelectSingleMonth}
             onJumpToSegment={handleJumpToSegment}
             onSelectSheetFilter={handleSelectSheetFilter}
-            onOpenOutreach={setActiveOutreachPub}
+            onOpenOutreach={handleOpenStandardOutreach}
             onInspectPublisher={handleInspectPublisher}
             onOpenAddSheet={() => setIsAddSheetOpen(true)}
             hasGoogleToken={hasGoogleToken}
@@ -876,6 +947,10 @@ export default function App() {
             newJoinedCountLatest={latestJoinSummary.count}
             newJoinedMonthLabel={latestJoinSummary.label}
             newJoinedTotal={latestJoinSummary.total}
+            bonusEligibleCount={bonusSummary.eligibleCount}
+            bonusPendingCount={bonusSummary.pendingPayoutCount}
+            bonusCloseCount={bonusSummary.closeToTargetCount}
+            onOpenBonuses={() => setActiveTab('bonuses')}
             fxRates={fxRates}
           />
         )}
@@ -899,7 +974,7 @@ export default function App() {
             selectedRegionFilter={selectedRegion}
             onResetRegionFilter={() => setSelectedRegion('all')}
             onInspectPublisher={handleInspectPublisher}
-            onOpenOutreach={setActiveOutreachPub}
+            onOpenOutreach={handleOpenStandardOutreach}
           />
         )}
 
@@ -918,7 +993,7 @@ export default function App() {
             onChangeThresholds={setThresholds}
             outreachMap={outreachMap}
             customEmails={customEmails}
-            onOpenOutreach={setActiveOutreachPub}
+            onOpenOutreach={handleOpenStandardOutreach}
             onInspectPublisher={handleInspectPublisher}
             onOpenAddSheet={() => setIsAddSheetOpen(true)}
           />
@@ -942,9 +1017,30 @@ export default function App() {
             insights={fullHistoryInsights}
             fxRates={fxRates}
             onInspectPublisher={handleInspectPublisher}
-            onOpenOutreach={setActiveOutreachPub}
+            onOpenOutreach={handleOpenStandardOutreach}
             globalFilters={{ network: selectedNetwork, region: selectedRegion, sheetId: selectedSheetId, year: selectedYear, months: selectedMonths, sheetNames: sheets }}
             onClearGlobalFilters={() => { setSelectedNetwork('all'); setSelectedRegion('all'); setSelectedSheetId('all'); setSelectedYear('all'); setSelectedMonths([]); }}
+          />
+        )}
+
+        {activeTab === 'bonuses' && (
+          <BonusProgramView
+            sheets={sheets}
+            summary={bonusSummary}
+            config={bonusConfig}
+            onChangeConfig={setBonusConfig}
+            onUpdatePayoutStatus={handleUpdateBonusPayout}
+            outreachMap={outreachMap}
+            customEmails={customEmails}
+            onOpenOutreach={(pub, bonusCtx) => {
+              setActiveOutreach3MStatus(null);
+              setActiveOutreachBonusCtx(bonusCtx);
+              setActiveOutreachPub(pub);
+            }}
+            onInspectPublisher={handleInspectPublisher}
+            onSyncAll={handleSyncAll}
+            isSyncingAll={isSyncingAll}
+            onOpenAddSheet={() => setIsAddSheetOpen(true)}
           />
         )}
 
@@ -958,7 +1054,7 @@ export default function App() {
             onSaveOutreachBatch={handleMarkContactedBatch}
             onDeleteOutreach={handleDeleteOutreach}
             onInspectPublisher={handleInspectPublisher}
-            onOpenOutreachDrawer={setActiveOutreachPub}
+            onOpenOutreachDrawer={handleOpenStandardOutreach}
           />
         )}
 
@@ -975,6 +1071,7 @@ export default function App() {
             selectedTier={selectedTier}
             onInspectPublisher={handleInspectPublisher}
             onOpenOutreach={(pub, st) => {
+              setActiveOutreachBonusCtx(null);
               setActiveOutreach3MStatus(st);
               setActiveOutreachPub(pub);
             }}
@@ -1003,7 +1100,7 @@ export default function App() {
             customEmail={customEmails[inspectedPublisher.uid]}
             onBack={handleClosePublisherTab}
             onSelectPublisher={handleInspectPublisher}
-            onOpenOutreach={setActiveOutreachPub}
+            onOpenOutreach={handleOpenStandardOutreach}
           />
         )}
       </main>
@@ -1020,6 +1117,7 @@ export default function App() {
       <OutreachDrawer
         publisher={activeOutreachPub}
         threeMonthStatus={activeOutreach3MStatus}
+        bonusContext={activeOutreachBonusCtx}
         outreachRecord={
           activeOutreachPub ? outreachMap[activeOutreachPub.uid] : undefined
         }
@@ -1032,6 +1130,7 @@ export default function App() {
         onClose={() => {
           setActiveOutreachPub(null);
           setActiveOutreach3MStatus(null);
+          setActiveOutreachBonusCtx(null);
         }}
       />
     </div>

@@ -9,6 +9,7 @@ export type ActiveTab =
   | 'queue'
   | 'trends'
   | 'events'
+  | 'bonuses'
   | 'outreach'
   | 'pulse3m'
   | 'sheets'
@@ -46,6 +47,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     { id: 'queue', label: 'Action Queue' },
     { id: 'trends', label: 'Monthly Trends' },
     { id: 'events', label: 'Events' },
+    { id: 'bonuses', label: 'Bonus Program' },
     { id: 'outreach', label: 'Email Log' },
     { id: 'pulse3m', label: '3M Pulse' },
     { id: 'sheets', label: 'Connected Sheets' },
@@ -66,7 +68,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         {/* Zone 2: Concise single-line nav links */}
         <nav
           aria-label="Primary"
-          className="hidden md:flex items-center gap-4 lg:gap-5 text-sm font-medium"
+          className="hidden md:flex items-center gap-3 xl:gap-5 text-[13px] xl:text-sm font-medium overflow-x-auto"
         >
           {navItems.map((item) => {
             const isActive = activeTab === item.id;
