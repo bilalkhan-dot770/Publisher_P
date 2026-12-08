@@ -82,7 +82,9 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
   const previewCounts = useMemo(() => {
     const tabSet = new Set(selectedTabs);
     const matchingPubs = allPublishers.filter((p) => {
-      if (!matchesExcelSegment(p.segment, segmentFilter)) return false;
+      if (!matchesExcelSegment(p.segment, segmentFilter, p.secondaryFlags)) {
+        return false;
+      }
       const label = `${p.network} ${p.region}`.trim() || p.sheetName;
       return tabSet.has(label);
     });
@@ -149,12 +151,13 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
             <div className="font-semibold text-slate-800">
               1. Which Publishers to Include
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {(
                 [
                   ['dropped', 'Dropped & Zero'],
                   ['top', 'Top VIPs'],
                   ['rising', 'Rising (Boost)'],
+                  ['consistent', 'Consistent (Long-Term)'],
                   ['all', 'All Publishers'],
                 ] as const
               ).map(([key, label]) => (
@@ -211,7 +214,9 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
                       ? t.topCount
                       : segmentFilter === 'rising'
                         ? t.risingCount
-                        : t.totalCount;
+                        : segmentFilter === 'consistent'
+                          ? t.consistentCount
+                          : t.totalCount;
                 return (
                   <label
                     key={t.label}

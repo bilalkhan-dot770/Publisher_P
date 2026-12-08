@@ -1,6 +1,7 @@
 import {
   DirectoryPublisher,
   LinkedSheet,
+  PublisherConsistencyStats,
   PublisherInsight,
   PublisherMonthlyPoint,
   PublisherMonthlyRow,
@@ -337,11 +338,112 @@ export function analyzePublishers(
           latestRevenue > 0 &&
           priorPoints.every((p) => p.revenue === 0));
 
+      // Compute full-timeline consistency metrics across up to 2+ years of history
+      let firstActiveIdx = -1;
+      let lastActiveIdx = -1;
+      let longestSalesStreak = 0;
+      let runningStreak = 0;
+      const activeRevs: number[] = [];
+
+      for (let i = 0; i < history.length; i++) {
+        const rev = history[i].revenue;
+        if (rev > 0) {
+          if (firstActiveIdx === -1) firstActiveIdx = i;
+          lastActiveIdx = i;
+          activeRevs.push(rev);
+          runningStreak++;
+          if (runningStreak > longestSalesStreak) {
+            longestSalesStreak = runningStreak;
+          }
+        } else {
+          runningStreak = 0;
+        }
+      }
+
+      let currentSalesStreak = 0;
+      for (let i = history.length - 1; i >= 0; i--) {
+        if (history[i].revenue > 0) {
+          currentSalesStreak++;
+        } else {
+          break;
+        }
+      }
+
+      const activeSalesMonths = activeRevs.length;
+      const tenureMonths =
+        firstActiveIdx !== -1 ? history.length - firstActiveIdx : 0;
+      const consistencyPct =
+        tenureMonths > 0
+          ? Math.round((activeSalesMonths / tenureMonths) * 100)
+          : 0;
+      const sheetCoveragePct =
+        history.length > 0
+          ? Math.round((activeSalesMonths / history.length) * 100)
+          : 0;
+      const avgActiveMonthlyRevenue =
+        activeSalesMonths > 0
+          ? activeRevs.reduce((a, b) => a + b, 0) / activeSalesMonths
+          : 0;
+      const minActiveMonthlyRevenue =
+        activeSalesMonths > 0 ? Math.min(...activeRevs) : 0;
+      const maxActiveMonthlyRevenue =
+        activeSalesMonths > 0 ? Math.max(...activeRevs) : 0;
+      const activeLatestMo = history[history.length - 1]?.revenue > 0;
+      const activeRecent2Mo = history.slice(-2).some((h) => h.revenue > 0);
+
+      let stabilityGrade: 'steady' | 'consistent' | 'seasonal' = 'seasonal';
+      if (activeSalesMonths >= 2 && avgActiveMonthlyRevenue > 0) {
+        const variance =
+          activeRevs.reduce(
+            (sum, val) => sum + Math.pow(val - avgActiveMonthlyRevenue, 2),
+            0
+          ) / activeSalesMonths;
+        const cv = Math.sqrt(variance) / avgActiveMonthlyRevenue;
+        if (consistencyPct >= 85 && cv <= 0.75) {
+          stabilityGrade = 'steady';
+        } else if (consistencyPct >= 70) {
+          stabilityGrade = 'consistent';
+        }
+      } else if (consistencyPct >= 70) {
+        stabilityGrade = 'consistent';
+      }
+
+      const consistency: PublisherConsistencyStats = {
+        trackedMonths: history.length,
+        tenureMonths,
+        activeSalesMonths,
+        consistencyPct,
+        sheetCoveragePct,
+        currentSalesStreak,
+        longestSalesStreak,
+        avgActiveMonthlyRevenue,
+        minActiveMonthlyRevenue,
+        maxActiveMonthlyRevenue,
+        firstActiveMonthKey:
+          firstActiveIdx !== -1 ? history[firstActiveIdx].monthKey : '',
+        firstActiveMonthLabel:
+          firstActiveIdx !== -1 ? history[firstActiveIdx].monthLabel : '',
+        lastActiveMonthKey:
+          lastActiveIdx !== -1 ? history[lastActiveIdx].monthKey : '',
+        lastActiveMonthLabel:
+          lastActiveIdx !== -1 ? history[lastActiveIdx].monthLabel : '',
+        activeLatestMo,
+        activeRecent2Mo,
+        stabilityGrade,
+      };
+
+      const minDefaultConsistentMonths = Math.min(6, Math.max(3, history.length));
+      const isLongTermConsistent =
+        activeSalesMonths >= minDefaultConsistentMonths &&
+        consistencyPct >= 70 &&
+        activeRecent2Mo;
+
       if (isDropped) secondaryFlags.push('dropped');
       if (isHighClicksLowSales) secondaryFlags.push('high_clicks');
       if (isRising) secondaryFlags.push('rising');
       if (isTop) secondaryFlags.push('top');
       if (isNew) secondaryFlags.push('new');
+      if (isLongTermConsistent) secondaryFlags.push('consistent');
 
       // Determine primary segment priority
       let segment: PublisherSegment = 'stable';
@@ -513,6 +615,7 @@ export function analyzePublishers(
         dropFromPeakPct,
         consecutiveZeroMonths,
         consecutiveGrowthMonths,
+        consistency,
       });
     }
   }
@@ -662,6 +765,7 @@ export function buildOutreachTemplate(
     commissionBump?: string;
     senderName?: string;
     includePerformanceTable?: boolean;
+    outreachContext?: PublisherSegment;
   }
 ): { subject: string; body: string } {
   const cur = pub.currency || '$';
@@ -678,6 +782,28 @@ export function buildOutreachTemplate(
   const bumpLine = options?.commissionBump?.trim()
     ? `We are also happy to offer a ${options.commissionBump.trim()} commission boost for the next 60 days.`
     : 'We are also open to offering a temporary commission tier boost if you can feature us in a top placement.';
+
+  if (options?.outreachContext === 'consistent' && pub.consistency) {
+    const c = pub.consistency;
+    return {
+      subject: `Thank you for ${c.activeSalesMonths} consistent months — let's scale ${pub.network} (${pub.region})`,
+      body: `Hi ${pub.publisherName} team,
+
+Thank you for being one of our most reliable long-term partners on ${pub.network} (${pub.region})! Looking across your performance since ${c.firstActiveMonthLabel || 'joining'}, you have generated sales in ${c.activeSalesMonths} out of ${c.tenureMonths} months (${c.consistencyPct}% consistency), averaging ${formatCurrency(
+        c.avgActiveMonthlyRevenue,
+        cur
+      )}/month (${formatCurrency(pub.totalRevenue, cur)} total).${tableBlock}
+
+Because you consistently drive results for our brand, we'd love to reward your partnership and help you scale even further:
+1. ${promoLine}
+2. ${bumpLine}
+
+Let us know what upcoming placements, newsletters, or hero spots you have open and we'll send tailored offers right away.
+
+Best regards,
+${sender}`,
+    };
+  }
 
   if (pub.segment === 'dropped') {
     const refAmount =

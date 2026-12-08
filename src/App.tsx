@@ -207,6 +207,8 @@ export default function App() {
     useState<ThreeMonthStatus | null>(null);
   const [activeOutreachBonusCtx, setActiveOutreachBonusCtx] =
     useState<BonusEmailContext | null>(null);
+  const [activeOutreachContextSegment, setActiveOutreachContextSegment] =
+    useState<PublisherSegment | null>(null);
   const [inspectedPublisherUid, setInspectedPublisherUid] = useState<
     string | null
   >(null);
@@ -686,6 +688,81 @@ export default function App() {
     });
   }, [allInsights, searchQuery, selectedMediaType, selectedTier]);
 
+  // Full multi-year insights filtered by Network / Region / Sheet / Media / Tier / Search
+  // (without year/month slicing so long-term consistency spans all ~2 years of sheet history).
+  const searchedFullHistoryInsights = useMemo(() => {
+    const allowedSheetIds = new Set(filteredSheets.map((s) => s.id));
+    const q = searchQuery.trim().toLowerCase();
+    return fullHistoryInsights.filter((p) => {
+      if (!allowedSheetIds.has(p.sheetId)) return false;
+      if (
+        selectedMediaType !== 'all' &&
+        (p.mediaType || '') !== selectedMediaType
+      ) {
+        return false;
+      }
+      if (selectedTier !== 'all') {
+        if (selectedTier === 'zero' && p.latestRevenue > 0) return false;
+        if (
+          selectedTier === 'micro' &&
+          (p.latestRevenue <= 0 || p.latestRevenue > 500)
+        ) {
+          return false;
+        }
+        if (
+          selectedTier === 'mid' &&
+          (p.latestRevenue <= 500 || p.latestRevenue > 2000)
+        ) {
+          return false;
+        }
+        if (selectedTier === 'top' && p.latestRevenue <= 2000) return false;
+      }
+      if (!q) return true;
+      return (
+        p.publisherName.toLowerCase().includes(q) ||
+        (p.publisherId && p.publisherId.toLowerCase().includes(q)) ||
+        (p.email && p.email.toLowerCase().includes(q)) ||
+        (p.mediaType && p.mediaType.toLowerCase().includes(q)) ||
+        (p.country && p.country.toLowerCase().includes(q)) ||
+        p.network.toLowerCase().includes(q) ||
+        p.region.toLowerCase().includes(q)
+      );
+    });
+  }, [
+    fullHistoryInsights,
+    filteredSheets,
+    searchQuery,
+    selectedMediaType,
+    selectedTier,
+  ]);
+
+  const consistentOverviewSummary = useMemo(() => {
+    let maxTracked = 0;
+    for (const p of searchedFullHistoryInsights) {
+      const m = p.consistency?.trackedMonths || p.history.length;
+      if (m > maxTracked) maxTracked = m;
+    }
+    const minReq =
+      maxTracked > 0 ? Math.min(6, Math.max(3, maxTracked)) : 6;
+    let total = 0;
+    let twelvePlus = 0;
+    for (const p of searchedFullHistoryInsights) {
+      const c = p.consistency;
+      if (!c) continue;
+      if (
+        c.activeSalesMonths >= minReq &&
+        c.consistencyPct >= 75 &&
+        c.activeRecent2Mo
+      ) {
+        total++;
+        if (c.activeSalesMonths >= 12) {
+          twelvePlus++;
+        }
+      }
+    }
+    return { total, twelvePlus };
+  }, [searchedFullHistoryInsights]);
+
   const handleResetFilters = () => {
     setSelectedNetwork('all');
     setSelectedRegion('all');
@@ -757,11 +834,15 @@ export default function App() {
     []
   );
 
-  const handleOpenStandardOutreach = useCallback((pub: PublisherInsight) => {
-    setActiveOutreach3MStatus(null);
-    setActiveOutreachBonusCtx(null);
-    setActiveOutreachPub(pub);
-  }, []);
+  const handleOpenStandardOutreach = useCallback(
+    (pub: PublisherInsight, contextSegment?: PublisherSegment) => {
+      setActiveOutreach3MStatus(null);
+      setActiveOutreachBonusCtx(null);
+      setActiveOutreachContextSegment(contextSegment ?? null);
+      setActiveOutreachPub(pub);
+    },
+    []
+  );
 
   const handleExportBackup = useCallback(() => {
     const payload = {
@@ -951,6 +1032,9 @@ export default function App() {
             bonusPendingCount={bonusSummary.pendingPayoutCount}
             bonusCloseCount={bonusSummary.closeToTargetCount}
             onOpenBonuses={() => setActiveTab('bonuses')}
+            consistentCount={consistentOverviewSummary.total}
+            consistent12PlusCount={consistentOverviewSummary.twelvePlus}
+            onOpenConsistent={() => handleJumpToSegment('consistent')}
             fxRates={fxRates}
           />
         )}
@@ -981,7 +1065,9 @@ export default function App() {
         {activeTab === 'queue' && (
           <ActionQueueView
             insights={searchedInsights}
+            consistentInsights={searchedFullHistoryInsights}
             allNetworkInsights={fullHistoryInsights}
+            fxRates={fxRates}
             joinedPublishersData={joinedPublishersData}
             availableMonths={allAvailableMonths}
             activeMonthKeys={activeMonthKeys}
@@ -1034,6 +1120,7 @@ export default function App() {
             customEmails={customEmails}
             onOpenOutreach={(pub, bonusCtx) => {
               setActiveOutreach3MStatus(null);
+              setActiveOutreachContextSegment(null);
               setActiveOutreachBonusCtx(bonusCtx);
               setActiveOutreachPub(pub);
             }}
@@ -1072,6 +1159,7 @@ export default function App() {
             onInspectPublisher={handleInspectPublisher}
             onOpenOutreach={(pub, st) => {
               setActiveOutreachBonusCtx(null);
+              setActiveOutreachContextSegment(null);
               setActiveOutreach3MStatus(st);
               setActiveOutreachPub(pub);
             }}
@@ -1118,6 +1206,7 @@ export default function App() {
         publisher={activeOutreachPub}
         threeMonthStatus={activeOutreach3MStatus}
         bonusContext={activeOutreachBonusCtx}
+        contextSegment={activeOutreachContextSegment}
         outreachRecord={
           activeOutreachPub ? outreachMap[activeOutreachPub.uid] : undefined
         }
@@ -1131,6 +1220,7 @@ export default function App() {
           setActiveOutreachPub(null);
           setActiveOutreach3MStatus(null);
           setActiveOutreachBonusCtx(null);
+          setActiveOutreachContextSegment(null);
         }}
       />
     </div>

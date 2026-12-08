@@ -41,6 +41,9 @@ interface OverviewViewProps {
   bonusPendingCount?: number;
   bonusCloseCount?: number;
   onOpenBonuses?: () => void;
+  consistentCount?: number;
+  consistent12PlusCount?: number;
+  onOpenConsistent?: () => void;
   /** FX rates used to convert every sheet's money figures to USD. When
       omitted, the app's default rates are used. */
   fxRates?: FxRatesConfig;
@@ -66,6 +69,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   bonusPendingCount = 0,
   bonusCloseCount = 0,
   onOpenBonuses,
+  consistentCount = 0,
+  consistent12PlusCount = 0,
+  onOpenConsistent,
   fxRates = DEFAULT_FX_RATES,
 }) => {
   const [hoveredMonthKey, setHoveredMonthKey] = useState<string | null>(null);
@@ -668,6 +674,37 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline whitespace-nowrap cursor-pointer"
           >
             Review Bonus Program
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {onOpenConsistent && consistentCount > 0 && (
+        <div className="bg-white border border-slate-200 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="text-slate-700">
+            <strong className="text-slate-900">
+              Consistent Long-Term Partners (6+ mo, ≥75%):
+            </strong>{' '}
+            <span className="font-mono tabular-nums font-semibold text-emerald-700">
+              {formatInt(consistentCount)} partners
+            </span>
+            {consistent12PlusCount > 0 && (
+              <span>
+                {' '}
+                (
+                <span className="font-mono tabular-nums font-semibold text-slate-900">
+                  {formatInt(consistent12PlusCount)}
+                </span>{' '}
+                active 12+ months)
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={onOpenConsistent}
+            className="inline-flex items-center gap-1 font-semibold text-blue-700 hover:underline whitespace-nowrap cursor-pointer"
+          >
+            View Consistent Partners
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>

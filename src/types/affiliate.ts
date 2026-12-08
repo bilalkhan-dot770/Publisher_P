@@ -114,7 +114,28 @@ export type PublisherSegment =
   | 'high_clicks'
   | 'top'
   | 'new'
+  | 'consistent'
   | 'stable';
+
+export interface PublisherConsistencyStats {
+  trackedMonths: number;
+  tenureMonths: number;
+  activeSalesMonths: number;
+  consistencyPct: number;
+  sheetCoveragePct: number;
+  currentSalesStreak: number;
+  longestSalesStreak: number;
+  avgActiveMonthlyRevenue: number;
+  minActiveMonthlyRevenue: number;
+  maxActiveMonthlyRevenue: number;
+  firstActiveMonthKey: string;
+  firstActiveMonthLabel: string;
+  lastActiveMonthKey: string;
+  lastActiveMonthLabel: string;
+  activeLatestMo: boolean;
+  activeRecent2Mo: boolean;
+  stabilityGrade: 'steady' | 'consistent' | 'seasonal';
+}
 
 export interface PublisherMonthlyPoint {
   monthKey: string;
@@ -166,6 +187,7 @@ export interface PublisherInsight {
   dropFromPeakPct: number | null;
   consecutiveZeroMonths: number;
   consecutiveGrowthMonths: number;
+  consistency?: PublisherConsistencyStats;
 }
 
 export interface ThresholdConfig {

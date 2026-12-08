@@ -12,6 +12,7 @@ import {
   OutreachRecord,
   OutreachStatus,
   PublisherInsight,
+  PublisherSegment,
 } from '../types/affiliate';
 import {
   buildOutreachTemplate,
@@ -33,6 +34,7 @@ interface OutreachDrawerProps {
   publisher: PublisherInsight | null;
   threeMonthStatus?: ThreeMonthStatus | null;
   bonusContext?: BonusEmailContext | null;
+  contextSegment?: PublisherSegment | null;
   outreachRecord?: OutreachRecord;
   customEmail?: string;
   onSaveEmail: (uid: string, email: string) => void;
@@ -48,6 +50,7 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
   publisher,
   threeMonthStatus,
   bonusContext,
+  contextSegment,
   outreachRecord,
   customEmail,
   onSaveEmail,
@@ -102,10 +105,18 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
             commissionBump,
             senderName,
             includePerformanceTable: includeTable,
+            outreachContext: contextSegment || undefined,
           });
     setSubject(draft.subject);
     setBody(draft.body);
-  }, [publisher, threeMonthStatus, bonusContext, customEmail, outreachRecord]);
+  }, [
+    publisher,
+    threeMonthStatus,
+    bonusContext,
+    contextSegment,
+    customEmail,
+    outreachRecord,
+  ]);
 
   const regenerateDraft = (
     nextSender: string,
@@ -133,6 +144,7 @@ export const OutreachDrawer: React.FC<OutreachDrawerProps> = ({
             promoCode: nextPromo,
             commissionBump: nextBump,
             includePerformanceTable: nextIncludeTable,
+            outreachContext: contextSegment || undefined,
           });
     setSubject(draft.subject);
     setBody(draft.body);

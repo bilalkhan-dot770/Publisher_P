@@ -9,9 +9,17 @@ import {
   Mail,
   SlidersHorizontal,
 } from 'lucide-react';
-import { ExcelExportModal } from './ExcelExportModal';
-import { ExcelSegmentOption } from '../utils/excelExport';
 import {
+  DEFAULT_FX_RATES,
+  getRateToUsd,
+} from './UsdSummaryView';
+import { ExcelExportModal } from './ExcelExportModal';
+import {
+  ExcelSegmentOption,
+  exportConsistentPublishersExcel,
+} from '../utils/excelExport';
+import {
+  FxRatesConfig,
   OutreachRecord,
   PublisherInsight,
   PublisherSegment,
@@ -29,7 +37,9 @@ import {
 
 interface ActionQueueViewProps {
   insights: PublisherInsight[];
+  consistentInsights?: PublisherInsight[];
   allNetworkInsights?: PublisherInsight[];
+  fxRates?: FxRatesConfig;
   joinedPublishersData?: {
     allJoined: NewJoinedPublisher[];
     byMonth: MonthlyNewPublishersGroup[];
@@ -44,7 +54,10 @@ interface ActionQueueViewProps {
   onChangeThresholds: (t: ThresholdConfig) => void;
   outreachMap: Record<string, OutreachRecord>;
   customEmails?: Record<string, string>;
-  onOpenOutreach: (pub: PublisherInsight) => void;
+  onOpenOutreach: (
+    pub: PublisherInsight,
+    contextSegment?: PublisherSegment
+  ) => void;
   onInspectPublisher: (pub: PublisherInsight) => void;
   onOpenAddSheet: () => void;
 }
@@ -63,6 +76,15 @@ type JoinedSortField =
   | 'joiningMonthRevenue'
   | 'totalRevenue'
   | 'totalClicks';
+
+type ConsistentSortField =
+  | 'activeMonths'
+  | 'consistencyPct'
+  | 'currentStreak'
+  | 'avgMonthlyUsd'
+  | 'latestUsd'
+  | 'totalUsd'
+  | 'mediaType';
 
 const MONTH_NAME_MAP: Record<string, number> = {
   jan: 0,
@@ -147,7 +169,9 @@ function getJoinDateTimestamp(
 
 export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
   insights,
+  consistentInsights,
   allNetworkInsights,
+  fxRates = DEFAULT_FX_RATES,
   joinedPublishersData,
   availableMonths = [],
   activeMonthKeys = [],
@@ -178,6 +202,200 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
   const [hideContacted, setHideContacted] = useState(false);
   const [onlyWithEmail, setOnlyWithEmail] = useState(false);
 
+  // Consistent Long-Term Publishers state
+  const [consistentMinMonths, setConsistentMinMonths] = useState<number>(6);
+  const [consistentMinPct, setConsistentMinPct] = useState<number>(75);
+  const [consistentRecency, setConsistentRecency] = useState<
+    'recent2' | 'latest' | 'all'
+  >('recent2');
+  const [consistentMinAvgUsd, setConsistentMinAvgUsd] = useState<number>(0);
+  const [consistentMediaType, setConsistentMediaType] =
+    useState<string>('all');
+  const [consistentSortField, setConsistentSortField] =
+    useState<ConsistentSortField>('activeMonths');
+  const [consistentSortDir, setConsistentSortDir] = useState<'desc' | 'asc'>(
+    'desc'
+  );
+  const [consistentVisibleCount, setConsistentVisibleCount] =
+    useState<number>(100);
+
+  const consistentSource = consistentInsights || insights;
+
+  const maxTrackedMonths = useMemo(() => {
+    let maxM = 0;
+    for (const p of consistentSource) {
+      const m = p.consistency?.trackedMonths || p.history.length;
+      if (m > maxM) maxM = m;
+    }
+    return maxM;
+  }, [consistentSource]);
+
+  const effectiveConsistentMinMonths = useMemo(() => {
+    if (maxTrackedMonths > 0 && consistentMinMonths > maxTrackedMonths) {
+      return Math.max(3, maxTrackedMonths);
+    }
+    return consistentMinMonths;
+  }, [consistentMinMonths, maxTrackedMonths]);
+
+  const consistentBaseFiltered = useMemo(() => {
+    return consistentSource.filter((p) => {
+      const c = p.consistency;
+      if (!c) return false;
+      if (c.activeSalesMonths < effectiveConsistentMinMonths) return false;
+      if (c.consistencyPct < consistentMinPct) return false;
+      if (consistentRecency === 'recent2' && !c.activeRecent2Mo) return false;
+      if (consistentRecency === 'latest' && !c.activeLatestMo) return false;
+      if (consistentMinAvgUsd > 0) {
+        const avgUsd =
+          c.avgActiveMonthlyRevenue * getRateToUsd(p.currency, fxRates);
+        if (avgUsd < consistentMinAvgUsd) return false;
+      }
+      if (onlyWithEmail && !(customEmails[p.uid] || p.email)) return false;
+      if (hideContacted && outreachMap[p.uid]) return false;
+      return true;
+    });
+  }, [
+    consistentSource,
+    effectiveConsistentMinMonths,
+    consistentMinPct,
+    consistentRecency,
+    consistentMinAvgUsd,
+    onlyWithEmail,
+    hideContacted,
+    customEmails,
+    outreachMap,
+    fxRates,
+  ]);
+
+  const consistentTypeBreakdown = useMemo(() => {
+    const map = new Map<
+      string,
+      { type: string; count: number; twelvePlus: number; totalUsd: number }
+    >();
+    for (const p of consistentBaseFiltered) {
+      const label = (p.mediaType || '').trim() || 'Unspecified';
+      const rate = getRateToUsd(p.currency, fxRates);
+      const prev = map.get(label) || {
+        type: label,
+        count: 0,
+        twelvePlus: 0,
+        totalUsd: 0,
+      };
+      prev.count += 1;
+      if ((p.consistency?.activeSalesMonths ?? 0) >= 12) {
+        prev.twelvePlus += 1;
+      }
+      prev.totalUsd += p.totalRevenue * rate;
+      map.set(label, prev);
+    }
+    const total = consistentBaseFiltered.length;
+    return Array.from(map.values())
+      .map((item) => ({
+        ...item,
+        sharePct: total > 0 ? Math.round((item.count / total) * 100) : 0,
+      }))
+      .sort((a, b) =>
+        b.count !== a.count ? b.count - a.count : b.totalUsd - a.totalUsd
+      );
+  }, [consistentBaseFiltered, fxRates]);
+
+  const consistentFiltered = useMemo(() => {
+    const list =
+      consistentMediaType === 'all'
+        ? consistentBaseFiltered
+        : consistentBaseFiltered.filter(
+            (p) =>
+              ((p.mediaType || '').trim() || 'Unspecified') ===
+              consistentMediaType
+          );
+
+    const mult = consistentSortDir === 'desc' ? -1 : 1;
+    return [...list].sort((a, b) => {
+      const ca = a.consistency!;
+      const cb = b.consistency!;
+      const rateA = getRateToUsd(a.currency, fxRates);
+      const rateB = getRateToUsd(b.currency, fxRates);
+
+      let diff = 0;
+      if (consistentSortField === 'activeMonths') {
+        diff = ca.activeSalesMonths - cb.activeSalesMonths;
+        if (diff === 0) diff = ca.consistencyPct - cb.consistencyPct;
+        if (diff === 0) diff = a.totalRevenue * rateA - b.totalRevenue * rateB;
+      } else if (consistentSortField === 'consistencyPct') {
+        diff = ca.consistencyPct - cb.consistencyPct;
+        if (diff === 0) diff = ca.activeSalesMonths - cb.activeSalesMonths;
+        if (diff === 0) diff = a.totalRevenue * rateA - b.totalRevenue * rateB;
+      } else if (consistentSortField === 'currentStreak') {
+        diff = ca.currentSalesStreak - cb.currentSalesStreak;
+        if (diff === 0) diff = ca.longestSalesStreak - cb.longestSalesStreak;
+        if (diff === 0) diff = a.totalRevenue * rateA - b.totalRevenue * rateB;
+      } else if (consistentSortField === 'avgMonthlyUsd') {
+        diff =
+          ca.avgActiveMonthlyRevenue * rateA -
+          cb.avgActiveMonthlyRevenue * rateB;
+      } else if (consistentSortField === 'latestUsd') {
+        diff = a.latestRevenue * rateA - b.latestRevenue * rateB;
+      } else if (consistentSortField === 'totalUsd') {
+        diff = a.totalRevenue * rateA - b.totalRevenue * rateB;
+      } else if (consistentSortField === 'mediaType') {
+        const ta = (a.mediaType || '').trim() || 'Unspecified';
+        const tb = (b.mediaType || '').trim() || 'Unspecified';
+        const cmp = ta.localeCompare(tb);
+        if (cmp !== 0) return cmp * mult;
+        diff = ca.activeSalesMonths - cb.activeSalesMonths;
+      }
+      if (diff !== 0) return diff * mult;
+      return a.publisherName.localeCompare(b.publisherName);
+    });
+  }, [
+    consistentBaseFiltered,
+    consistentMediaType,
+    fxRates,
+    consistentSortField,
+    consistentSortDir,
+  ]);
+
+  const consistentSummaryStats = useMemo(() => {
+    let totalUsd = 0;
+    let avgMonthlyUsdSum = 0;
+    let twelvePlusCount = 0;
+    for (const p of consistentFiltered) {
+      const rate = getRateToUsd(p.currency, fxRates);
+      totalUsd += p.totalRevenue * rate;
+      avgMonthlyUsdSum +=
+        (p.consistency?.avgActiveMonthlyRevenue ?? 0) * rate;
+      if ((p.consistency?.activeSalesMonths ?? 0) >= 12) {
+        twelvePlusCount++;
+      }
+    }
+    return {
+      totalUsd,
+      avgMonthlyUsdSum,
+      twelvePlusCount,
+    };
+  }, [consistentFiltered, fxRates]);
+
+  const toggleConsistentSort = (field: ConsistentSortField) => {
+    setConsistentVisibleCount(100);
+    if (consistentSortField === field) {
+      setConsistentSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setConsistentSortField(field);
+      setConsistentSortDir('desc');
+    }
+  };
+
+  const renderConsistentSortIcon = (field: ConsistentSortField) => {
+    if (consistentSortField !== field) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-400" />;
+    }
+    return consistentSortDir === 'desc' ? (
+      <ArrowDown className="w-3 h-3 text-blue-700" />
+    ) : (
+      <ArrowUp className="w-3 h-3 text-blue-700" />
+    );
+  };
+
   const counts = useMemo(() => {
     const dropped = insights.filter((p) => p.segment === 'dropped').length;
     const rising = insights.filter((p) => p.segment === 'rising').length;
@@ -199,9 +417,10 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       rising,
       high_clicks: highClicks,
       top,
+      consistent: consistentFiltered.length,
       new: newPubs,
     };
-  }, [insights, joinedPublishersData]);
+  }, [insights, joinedPublishersData, consistentFiltered.length]);
 
   const effectiveJoinMonth = useMemo(() => {
     if (
@@ -460,6 +679,71 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
   };
 
   const handleExportCsv = () => {
+    if (activeSegment === 'consistent') {
+      const headers = [
+        'Publisher Name',
+        'Publisher ID',
+        'Network',
+        'Region',
+        'Sheet',
+        'Active Sales Months',
+        'Tenure Months',
+        'Consistency %',
+        'Current Streak',
+        'Longest Streak',
+        'First Sale Month',
+        'Latest Sale Month',
+        'Currency',
+        'Avg Monthly Sales',
+        'Latest Month Sales',
+        'Total Sales',
+        'Total Orders',
+        'Total Clicks',
+        'Email',
+        'Publisher Type',
+      ];
+      const rows = consistentFiltered.map((p) => {
+        const c = p.consistency!;
+        return [
+          p.publisherName,
+          p.publisherId || '',
+          p.network,
+          p.region,
+          p.sheetName,
+          String(c.activeSalesMonths),
+          String(c.tenureMonths),
+          `${c.consistencyPct}%`,
+          String(c.currentSalesStreak),
+          String(c.longestSalesStreak),
+          c.firstActiveMonthLabel,
+          c.lastActiveMonthLabel,
+          p.currency,
+          c.avgActiveMonthlyRevenue.toFixed(2),
+          p.latestRevenue.toFixed(2),
+          p.totalRevenue.toFixed(2),
+          String(p.totalTransactions),
+          String(p.totalClicks),
+          customEmails[p.uid] || p.email || '',
+          p.mediaType || 'Unspecified',
+        ];
+      });
+      const csvContent = [headers, ...rows]
+        .map((r) =>
+          r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')
+        )
+        .join('\n');
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `consistent-long-term-publishers-${new Date()
+        .toISOString()
+        .slice(0, 10)}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+
     if (activeSegment === 'new' && joinedPublishersData) {
       const headers = [
         'Publisher Name',
@@ -473,6 +757,7 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
         'Total Sales',
         'Total Clicks',
         'Email',
+        'Publisher Type',
       ];
       const rows = filteredJoined.map((p) => [
         p.publisherName,
@@ -486,6 +771,7 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
         p.totalRevenue.toFixed(2),
         String(Math.round(p.totalClicks)),
         customEmails[p.uid] || p.email || '',
+        p.mediaType || '',
       ]);
       const csvContent = [headers, ...rows]
         .map((r) =>
@@ -510,7 +796,6 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       'Joining Month',
       'Network',
       'Region',
-      'Media Type',
       'Country',
       'Segment',
       'Latest Month',
@@ -524,6 +809,7 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       'Reason Flagged',
       'Contacted',
       'Email',
+      'Publisher Type',
     ];
     const rows = filtered.map((p) => [
       p.publisherName,
@@ -531,7 +817,6 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       p.joiningMonth || p.joinDate || '',
       p.network,
       p.region,
-      p.mediaType || '',
       p.country || '',
       p.segment,
       p.latestMonthLabel,
@@ -545,6 +830,7 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       p.reasonSummary,
       outreachMap[p.uid] ? `Yes (${outreachMap[p.uid].contactedAt})` : 'No',
       customEmails[p.uid] || p.email || '',
+      p.mediaType || '',
     ]);
 
     const csvContent = [headers, ...rows]
@@ -578,6 +864,11 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       count: counts.high_clicks,
     },
     { id: 'top', label: 'Top VIPs', count: counts.top },
+    {
+      id: 'consistent',
+      label: 'Consistent (Long-Term)',
+      count: counts.consistent,
+    },
     { id: 'new', label: 'New', count: counts.new },
   ];
 
@@ -690,9 +981,11 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
             type="button"
             onClick={handleExportCsv}
             disabled={
-              activeSegment === 'new' && joinedPublishersData
-                ? filteredJoined.length === 0
-                : filtered.length === 0
+              activeSegment === 'consistent'
+                ? consistentFiltered.length === 0
+                : activeSegment === 'new' && joinedPublishersData
+                  ? filteredJoined.length === 0
+                  : filtered.length === 0
             }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -1276,6 +1569,583 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
             )}
           </div>
         </div>
+      ) : activeSegment === 'consistent' ? (
+        <div className="space-y-4">
+          {/* Consistent Long-Term Publishers Filter & Summary Bar */}
+          <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Consistent Long-Term Publishers (Multi-Year History)
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums">
+                  {formatInt(consistentFiltered.length)} partner(s) ·{' '}
+                  {formatInt(consistentSummaryStats.twelvePlusCount)} active 12+
+                  months · $
+                  {consistentSummaryStats.avgMonthlyUsdSum.toLocaleString(
+                    'en-US',
+                    { maximumFractionDigits: 0 }
+                  )}
+                  /mo avg · $
+                  {consistentSummaryStats.totalUsd.toLocaleString('en-US', {
+                    maximumFractionDigits: 0,
+                  })}{' '}
+                  total USD
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportConsistentPublishersExcel({
+                      rows: consistentFiltered,
+                      fxRates,
+                      customEmails,
+                      filterSummary: `Min ${effectiveConsistentMinMonths}+ mo | ${consistentMinPct}%+ active | ${consistentRecency === 'recent2' ? 'Active in Last 2 Mo' : consistentRecency === 'latest' ? 'Active Latest Mo' : 'All History'}${consistentMediaType !== 'all' ? ` | Type: ${consistentMediaType}` : ''}`,
+                    })
+                  }
+                  disabled={consistentFiltered.length === 0}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg cursor-pointer whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  Export Consistent (.xlsx)
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100 text-xs">
+              <label className="flex items-center gap-1.5 text-slate-600">
+                <span className="font-medium">Min Sales Months</span>
+                <select
+                  aria-label="Minimum active sales months"
+                  value={effectiveConsistentMinMonths}
+                  onChange={(e) => {
+                    setConsistentMinMonths(Number(e.target.value));
+                    setConsistentVisibleCount(100);
+                  }}
+                  className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium cursor-pointer"
+                >
+                  {[4, 6, 9, 12, 15, 18, 20]
+                    .filter((m) => maxTrackedMonths === 0 || m <= maxTrackedMonths)
+                    .map((m) => (
+                      <option key={m} value={m}>
+                        {m}+ Months{m === 12 ? ' (1+ Yr)' : m === 18 ? ' (1.5+ Yr)' : ''}
+                      </option>
+                    ))}
+                </select>
+              </label>
+
+              <label className="flex items-center gap-1.5 text-slate-600">
+                <span className="font-medium">Consistency</span>
+                <select
+                  aria-label="Minimum consistency percentage"
+                  value={consistentMinPct}
+                  onChange={(e) => {
+                    setConsistentMinPct(Number(e.target.value));
+                    setConsistentVisibleCount(100);
+                  }}
+                  className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium cursor-pointer"
+                >
+                  <option value={50}>50%+ of tenure</option>
+                  <option value={65}>65%+ of tenure</option>
+                  <option value={75}>75%+ of tenure</option>
+                  <option value={85}>85%+ (Very Steady)</option>
+                  <option value={95}>95%+ (Almost Every Mo)</option>
+                </select>
+              </label>
+
+              <label className="flex items-center gap-1.5 text-slate-600">
+                <span className="font-medium">Recency</span>
+                <select
+                  aria-label="Recent activity requirement"
+                  value={consistentRecency}
+                  onChange={(e) => {
+                    setConsistentRecency(
+                      e.target.value as 'recent2' | 'latest' | 'all'
+                    );
+                    setConsistentVisibleCount(100);
+                  }}
+                  className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium cursor-pointer"
+                >
+                  <option value="recent2">Active in Last 2 Mo</option>
+                  <option value="latest">Active Latest Month</option>
+                  <option value="all">Include Stopped</option>
+                </select>
+              </label>
+
+              <label className="flex items-center gap-1.5 text-slate-600">
+                <span className="font-medium">Avg / Mo</span>
+                <select
+                  aria-label="Minimum average monthly sales USD"
+                  value={consistentMinAvgUsd}
+                  onChange={(e) => {
+                    setConsistentMinAvgUsd(Number(e.target.value));
+                    setConsistentVisibleCount(100);
+                  }}
+                  className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium cursor-pointer"
+                >
+                  <option value={0}>Any ($0+)</option>
+                  <option value={100}>$100+ / mo</option>
+                  <option value={500}>$500+ / mo</option>
+                  <option value={1000}>$1,000+ / mo</option>
+                  <option value={2500}>$2,500+ / mo</option>
+                </select>
+              </label>
+
+              <label className="flex items-center gap-1.5 text-slate-600">
+                <span className="font-medium">Publisher Type</span>
+                <select
+                  aria-label="Filter consistent publishers by publisher type"
+                  value={consistentMediaType}
+                  onChange={(e) => {
+                    setConsistentMediaType(e.target.value);
+                    setConsistentVisibleCount(100);
+                  }}
+                  className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium cursor-pointer"
+                >
+                  <option value="all">
+                    All Types ({formatInt(consistentBaseFiltered.length)})
+                  </option>
+                  {consistentTypeBreakdown.map((t) => (
+                    <option key={t.type} value={t.type}>
+                      {t.type} ({formatInt(t.count)})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {(consistentMinMonths !== 6 ||
+                consistentMinPct !== 75 ||
+                consistentRecency !== 'recent2' ||
+                consistentMinAvgUsd !== 0 ||
+                consistentMediaType !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConsistentMinMonths(6);
+                    setConsistentMinPct(75);
+                    setConsistentRecency('recent2');
+                    setConsistentMinAvgUsd(0);
+                    setConsistentMediaType('all');
+                    setConsistentVisibleCount(100);
+                  }}
+                  className="h-8 px-2 text-xs font-medium text-blue-700 hover:underline cursor-pointer whitespace-nowrap"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+
+            {consistentTypeBreakdown.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 text-xs">
+                <span className="font-medium text-slate-500 mr-1 whitespace-nowrap">
+                  Consistent by Type:
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConsistentMediaType('all');
+                    setConsistentVisibleCount(100);
+                  }}
+                  className={`px-2.5 py-1 rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+                    consistentMediaType === 'all'
+                      ? 'bg-slate-900 text-white border-slate-900 font-medium'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  All ({formatInt(consistentBaseFiltered.length)})
+                </button>
+                {consistentTypeBreakdown.slice(0, 8).map((item) => {
+                  const isActive = consistentMediaType === item.type;
+                  return (
+                    <button
+                      key={item.type}
+                      type="button"
+                      onClick={() => {
+                        setConsistentMediaType(isActive ? 'all' : item.type);
+                        setConsistentVisibleCount(100);
+                      }}
+                      title={`${item.type}: ${item.count} partners (${item.sharePct}%), ${item.twelvePlus} active 12+ months, $${Math.round(item.totalUsd).toLocaleString('en-US')} total USD`}
+                      className={`px-2.5 py-1 rounded-md border transition-colors whitespace-nowrap cursor-pointer font-mono tabular-nums ${
+                        isActive
+                          ? 'bg-blue-700 text-white border-blue-700 font-medium'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="font-sans">{item.type}</span>{' '}
+                      <span className={isActive ? 'text-blue-100' : 'text-slate-500'}>
+                        {item.count} ({item.sharePct}%)
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <th className="py-2.5 px-4">Publisher</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">
+                      Network &amp; Region
+                    </th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">
+                      History (Up to 24 Mo)
+                    </th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleConsistentSort('activeMonths')}
+                        className={`inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 cursor-pointer ${
+                          consistentSortField === 'activeMonths'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Active Months
+                        {renderConsistentSortIcon('activeMonths')}
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleConsistentSort('currentStreak')}
+                        className={`inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 cursor-pointer ${
+                          consistentSortField === 'currentStreak'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Streak
+                        {renderConsistentSortIcon('currentStreak')}
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleConsistentSort('avgMonthlyUsd')}
+                        className={`inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 cursor-pointer ${
+                          consistentSortField === 'avgMonthlyUsd'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Avg / Month
+                        {renderConsistentSortIcon('avgMonthlyUsd')}
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleConsistentSort('latestUsd')}
+                        className={`inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 cursor-pointer ${
+                          consistentSortField === 'latestUsd'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Latest Month
+                        {renderConsistentSortIcon('latestUsd')}
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleConsistentSort('totalUsd')}
+                        className={`inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 cursor-pointer ${
+                          consistentSortField === 'totalUsd'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Total Sales
+                        {renderConsistentSortIcon('totalUsd')}
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => toggleConsistentSort('mediaType')}
+                        className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer ${
+                          consistentSortField === 'mediaType'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Publisher Type
+                        {renderConsistentSortIcon('mediaType')}
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">
+                      Action
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {consistentFiltered.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={10}
+                        className="py-10 px-6 text-center text-sm text-slate-500"
+                      >
+                        No publishers match the current consistency rules. Try
+                        lowering <strong>Min Sales Months</strong> or{' '}
+                        <strong>Consistency %</strong> above.
+                      </td>
+                    </tr>
+                  ) : (
+                    consistentFiltered
+                      .slice(0, consistentVisibleCount)
+                      .map((pub) => {
+                        const c = pub.consistency!;
+                        const recentBars = pub.history.slice(-24);
+                        const maxRev = Math.max(
+                          1,
+                          ...recentBars.map((h) => h.revenue)
+                        );
+                        const rate = getRateToUsd(pub.currency, fxRates);
+                        const avgUsd = c.avgActiveMonthlyRevenue * rate;
+                        const totalUsd = pub.totalRevenue * rate;
+                        const latestUsd = pub.latestRevenue * rate;
+                        const contacted = outreachMap[pub.uid];
+                        const resolvedEmail =
+                          customEmails[pub.uid] || pub.email;
+
+                        return (
+                          <tr
+                            key={pub.uid}
+                            className="hover:bg-slate-50 transition-colors"
+                          >
+                            <td className="py-2.5 px-4 max-w-[230px]">
+                              <button
+                                type="button"
+                                onClick={() => onInspectPublisher(pub)}
+                                title="Open full multi-year monthly report"
+                                className="font-semibold text-slate-900 hover:text-blue-700 hover:underline truncate text-[13px] block max-w-full text-left cursor-pointer"
+                              >
+                                {pub.publisherName}
+                              </button>
+                              <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                                {[
+                                  pub.publisherId
+                                    ? `ID ${pub.publisherId}`
+                                    : '',
+                                  pub.mediaType || '',
+                                  resolvedEmail || '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ') || pub.sheetName}
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-3 whitespace-nowrap">
+                              <div className="text-slate-800 font-medium">
+                                {pub.network} {pub.region}
+                              </div>
+                              <div className="text-[11px] text-slate-400 truncate max-w-[160px]">
+                                {pub.sheetName}
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-3">
+                              <div
+                                className="flex items-end gap-[2px] h-6 w-32"
+                                title={recentBars
+                                  .map(
+                                    (h) =>
+                                      `${h.monthLabel}: ${formatCurrency(
+                                        h.revenue,
+                                        pub.currency
+                                      )}`
+                                  )
+                                  .join(' | ')}
+                              >
+                                {recentBars.map((h) => {
+                                  const pct =
+                                    maxRev > 0
+                                      ? Math.round((h.revenue / maxRev) * 100)
+                                      : 0;
+                                  return (
+                                    <div
+                                      key={h.monthKey}
+                                      className={`flex-1 rounded-t-xs ${
+                                        h.revenue > 0
+                                          ? 'bg-emerald-600'
+                                          : 'bg-slate-200'
+                                      }`}
+                                      style={{
+                                        height: `${h.revenue > 0 ? Math.max(18, pct) : 12}%`,
+                                      }}
+                                    />
+                                  );
+                                })}
+                              </div>
+                              <div className="text-[10px] text-slate-400 mt-0.5 whitespace-nowrap">
+                                Since {c.firstActiveMonthLabel}
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                              <div className="font-semibold text-slate-900">
+                                {c.activeSalesMonths} / {c.tenureMonths} mo
+                              </div>
+                              <div
+                                className={`text-[11px] font-medium ${
+                                  c.consistencyPct >= 85
+                                    ? 'text-emerald-700'
+                                    : 'text-blue-700'
+                                }`}
+                              >
+                                {c.consistencyPct}% consistent
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                              <div className="font-semibold text-slate-900">
+                                {c.currentSalesStreak} mo now
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {c.longestSalesStreak} mo max
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                              <div className="font-semibold text-slate-900">
+                                {formatCurrency(
+                                  c.avgActiveMonthlyRevenue,
+                                  pub.currency
+                                )}
+                              </div>
+                              {pub.currency !== '$' && (
+                                <div className="text-[11px] text-slate-500">
+                                  $
+                                  {avgUsd.toLocaleString('en-US', {
+                                    minimumFractionDigits: 0,
+                                    maximumFractionDigits: 0,
+                                  })}{' '}
+                                  USD
+                                </div>
+                              )}
+                            </td>
+
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                              <div
+                                className={`font-semibold ${
+                                  pub.latestRevenue > 0
+                                    ? 'text-slate-900'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                {formatCurrency(
+                                  pub.latestRevenue,
+                                  pub.currency
+                                )}
+                              </div>
+                              <div className="text-[11px] font-sans text-slate-400">
+                                {pub.currency !== '$' && pub.latestRevenue > 0
+                                  ? `$${latestUsd.toLocaleString('en-US', {
+                                      maximumFractionDigits: 0,
+                                    })} · `
+                                  : ''}
+                                {pub.latestMonthLabel.replace(
+                                  /^(\w{3})\w+\s+(\d{4})$/,
+                                  '$1 $2'
+                                )}
+                              </div>
+                            </td>
+
+                            <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                              <div className="font-semibold text-slate-900">
+                                {formatCurrency(pub.totalRevenue, pub.currency)}
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                {pub.currency !== '$'
+                                  ? `$${totalUsd.toLocaleString('en-US', {
+                                      maximumFractionDigits: 0,
+                                    })} · `
+                                  : ''}
+                                {formatInt(pub.totalTransactions)} ord
+                              </div>
+                            </td>
+
+                            <td
+                              className="py-2.5 px-3 max-w-[170px] truncate"
+                              title={pub.mediaType || 'Unspecified'}
+                            >
+                              {pub.mediaType ? (
+                                <span className="text-slate-700 font-medium">
+                                  {pub.mediaType}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">Unspecified</span>
+                              )}
+                            </td>
+
+                            <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-2">
+                                {contacted && (
+                                  <span
+                                    title={`Contacted on ${new Date(
+                                      contacted.contactedAt
+                                    ).toLocaleDateString()}`}
+                                    className="text-emerald-700 inline-flex items-center gap-1 text-[11px]"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    Sent
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenOutreach(pub, 'consistent')
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md transition-colors cursor-pointer"
+                                >
+                                  <Mail className="w-3.5 h-3.5" />
+                                  Analyze / Email
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {consistentFiltered.length > consistentVisibleCount && (
+              <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                <span className="font-mono tabular-nums">
+                  Showing{' '}
+                  {Math.min(consistentVisibleCount, consistentFiltered.length)}{' '}
+                  of {formatInt(consistentFiltered.length)} consistent
+                  publishers
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConsistentVisibleCount((c) => c + 100)}
+                    className="px-3 py-1.5 font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg cursor-pointer"
+                  >
+                    Show next 100
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConsistentVisibleCount(consistentFiltered.length)
+                    }
+                    className="px-3 py-1.5 font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg cursor-pointer"
+                  >
+                    Show all ({formatInt(consistentFiltered.length)})
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       ) : (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="overflow-x-auto">
@@ -1361,6 +2231,7 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                     </button>
                   </th>
                   <th className="py-2.5 px-3">Insight &amp; Flag</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Publisher Type</th>
                   <th className="py-2.5 px-4 text-right">Action</th>
                 </tr>
               </thead>
@@ -1368,7 +2239,7 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                 {filtered.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={12}
+                      colSpan={13}
                       className="py-10 text-center text-sm text-slate-500"
                     >
                       No publishers match this filter right now. Try switching
@@ -1500,6 +2371,19 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                           </div>
                         </td>
 
+                        <td
+                          className="py-2.5 px-3 max-w-[160px] truncate"
+                          title={pub.mediaType || 'Unspecified'}
+                        >
+                          {pub.mediaType ? (
+                            <span className="text-slate-700 font-medium">
+                              {pub.mediaType}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+
                         <td className="py-2.5 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-2">
                             {contacted && (
@@ -1543,7 +2427,11 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       <ExcelExportModal
         isOpen={isExcelModalOpen}
         onClose={() => setIsExcelModalOpen(false)}
-        allPublishers={allNetworkInsights || insights}
+        allPublishers={
+          activeSegment === 'consistent'
+            ? consistentSource
+            : allNetworkInsights || insights
+        }
         availableMonths={availableMonths}
         activeMonthKeys={activeMonthKeys}
         activeNetwork={selectedNetwork}
@@ -1552,6 +2440,7 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
         defaultSegment={
           activeSegment === 'top' ||
           activeSegment === 'rising' ||
+          activeSegment === 'consistent' ||
           activeSegment === 'all'
             ? (activeSegment as ExcelSegmentOption)
             : 'dropped'
