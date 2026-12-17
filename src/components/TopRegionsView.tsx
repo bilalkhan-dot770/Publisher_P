@@ -100,6 +100,62 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
   const [groupMode, setGroupMode] = useState<GroupMode>('network_region');
   const [sortBy, setSortBy] = useState<RankSortField>('totalUsd');
   const [selectedRegionKey, setSelectedRegionKey] = useState<string>('');
+  // Period filter: '' = all. monthKey is YYYY-MM, so year = slice(0,4), month = slice(5,7).
+  // Every region is then counted on the SAME period, so a sheet with more
+  // months of data no longer wins just for having a longer history.
+  const [periodYear, setPeriodYear] = useState<string>('');
+  const [periodMonth, setPeriodMonth] = useState<string>('');
+  const inPeriod = (monthKey: string) =>
+    (!periodYear || monthKey.slice(0, 4) === periodYear) &&
+    (!periodMonth || monthKey.slice(5, 7) === periodMonth);
+  const periodActive = Boolean(periodYear || periodMonth);
+  const MONTH_NAMES = [
+    'January','February','March','April','May','June',
+    'July','August','September','October','November','December',
+  ];
+  const periodLabel = !periodActive
+    ? 'All time'
+    : periodYear && periodMonth
+      ? `${MONTH_NAMES[Number(periodMonth) - 1]} ${periodYear}`
+      : periodYear
+        ? `Year ${periodYear}`
+        : `${MONTH_NAMES[Number(periodMonth) - 1]} (all years)`;
+
+  // Years/months actually present in the linked sheets, for the dropdowns.
+  const availableYears = useMemo(() => {
+    const years = new Set<string>();
+    for (const sh of sheets) {
+      for (const r of sh.summaryRows) years.add(r.monthKey.slice(0, 4));
+    }
+    for (const pub of insights) {
+      for (const h of pub.history) years.add(h.monthKey.slice(0, 4));
+    }
+    return Array.from(years).filter(Boolean).sort();
+  }, [sheets, insights]);
+
+  // Publisher figures recomputed for the selected period only, so the
+  // top publisher / channel mix / region publisher list match the totals.
+  const periodInsights = useMemo<PublisherInsight[]>(() => {
+    if (!periodActive) return insights;
+    return insights.map((pub) => {
+      const pts = pub.history.filter((h) => inPeriod(h.monthKey));
+      const last = pts[pts.length - 1];
+      const clicks = pts.reduce((a, h) => a + h.clicks, 0);
+      const orders = pts.reduce((a, h) => a + h.transactions, 0);
+      return {
+        ...pub,
+        totalRevenue: pts.reduce((a, h) => a + h.revenue, 0),
+        totalCommission: pts.reduce((a, h) => a + h.commission, 0),
+        totalClicks: clicks,
+        totalTransactions: orders,
+        latestRevenue: last?.revenue ?? 0,
+        latestMonthKey: last?.monthKey ?? '',
+        latestMonthLabel: last?.monthLabel ?? '—',
+        conversionRate: clicks > 0 ? (orders / clicks) * 100 : 0,
+      };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [insights, periodYear, periodMonth]);
 
   // Build regional performance aggregates across filtered sheets & insights
   const { regionList, allMonths, grandTotalUsd, topWinners } = useMemo(() => {
@@ -195,7 +251,7 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
 
     // Group insights by region key
     const insightsByKey = new Map<string, PublisherInsight[]>();
-    for (const p of insights) {
+    for (const p of periodInsights) {
       const k =
         groupMode === 'region'
           ? p.region.trim() || 'Global'
@@ -261,6 +317,7 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
     // Count new joined publishers per region key
     const joinedByKey = new Map<string, number>();
     for (const j of joinedPublishersData?.allJoined || []) {
+      if (periodActive && !inPeriod(j.joiningMonthKey)) continue;
       const k =
         groupMode === 'region'
           ? j.region.trim() || 'Global'
@@ -275,18 +332,25 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
       const sortedMonths = Array.from(grp.monthTotals.values()).sort((a, b) =>
         a.monthKey.localeCompare(b.monthKey)
       );
-      const totalUsd = sortedMonths.reduce((a, m) => a + m.usd, 0);
-      const totalNative = sortedMonths.reduce((a, m) => a + m.native, 0);
-      const payoutUsd = sortedMonths.reduce((a, m) => a + m.payoutUsd, 0);
-      const payoutNative = sortedMonths.reduce((a, m) => a + m.payoutNative, 0);
-      const totalClicks = sortedMonths.reduce((a, m) => a + m.clicks, 0);
-      const totalOrders = sortedMonths.reduce((a, m) => a + m.orders, 0);
+      // Totals count ONLY the selected period, same for every region.
+      const periodMonths = sortedMonths.filter((m) => inPeriod(m.monthKey));
+      const totalUsd = periodMonths.reduce((a, m) => a + m.usd, 0);
+      const totalNative = periodMonths.reduce((a, m) => a + m.native, 0);
+      const payoutUsd = periodMonths.reduce((a, m) => a + m.payoutUsd, 0);
+      const payoutNative = periodMonths.reduce(
+        (a, m) => a + m.payoutNative,
+        0
+      );
+      const totalClicks = periodMonths.reduce((a, m) => a + m.clicks, 0);
+      const totalOrders = periodMonths.reduce((a, m) => a + m.orders, 0);
 
-      const latest = sortedMonths[sortedMonths.length - 1] || null;
-      const prev =
-        sortedMonths.length >= 2
-          ? sortedMonths[sortedMonths.length - 2]
-          : null;
+      const latest = periodMonths[periodMonths.length - 1] || null;
+      // MoM compares against the month before the period's latest month,
+      // even when that previous month sits outside the selected period.
+      const latestIdx = latest
+        ? sortedMonths.findIndex((m) => m.monthKey === latest.monthKey)
+        : -1;
+      const prev = latestIdx > 0 ? sortedMonths[latestIdx - 1] : null;
 
       const latestUsd = latest?.usd ?? 0;
       const latestNative = latest?.native ?? 0;
@@ -322,7 +386,7 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
         : Array.from(grp.currencies)[0] || '$';
 
       const monthlyUsd = new Map<string, { monthLabel: string; usd: number }>();
-      for (const m of sortedMonths) {
+      for (const m of periodMonths) {
         monthlyUsd.set(m.monthKey, { monthLabel: m.monthLabel, usd: m.usd });
       }
 
@@ -336,7 +400,7 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
         currency,
         isMultiCurrency,
         sheetCount: grp.sheetIds.size,
-        monthsTracked: sortedMonths.length,
+        monthsTracked: periodMonths.length,
         totalUsd,
         totalNative,
         payoutUsd,
@@ -390,6 +454,7 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
     });
 
     const sortedMonthsAll = Array.from(allMonthMap.entries())
+      .filter(([monthKey]) => inPeriod(monthKey))
       .sort((a, b) => a[0].localeCompare(b[0]))
       .map(([monthKey, monthLabel]) => ({ monthKey, monthLabel }));
 
@@ -413,7 +478,7 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
         active: byActive[0] || null,
       },
     };
-  }, [sheets, insights, fxRates, groupMode, sortBy, joinedPublishersData]);
+  }, [sheets, periodInsights, fxRates, groupMode, sortBy, joinedPublishersData, periodYear, periodMonth]);
 
   const focusedRegion = useMemo(() => {
     if (regionList.length === 0) return null;
@@ -455,6 +520,7 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
 
   const handleExportRegionsCsv = () => {
     const headers = [
+      'Period',
       'Rank',
       'Region / Network',
       'Currency',
@@ -484,6 +550,7 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
         ? customEmails[r.topPublisher.uid] || r.topPublisher.email || ''
         : '';
       return [
+        periodLabel,
         String(idx + 1),
         r.label,
         r.isMultiCurrency ? 'USD (Mixed)' : r.currency,
@@ -518,7 +585,9 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `top-performing-regions-${new Date()
+    a.download = `top-performing-regions-${periodLabel
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')}-${new Date()
       .toISOString()
       .slice(0, 10)}.csv`;
     a.click();
@@ -595,6 +664,73 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
           </button>
         </div>
       )}
+
+      {/* Period filter — same month/year for every region */}
+      <div className="bg-white border border-slate-200 rounded-xl px-5 py-4 flex flex-wrap items-center gap-3">
+        <div className="mr-1">
+          <div className="text-sm font-semibold text-slate-900">
+            Top Regions — {periodLabel}
+          </div>
+          <div className="text-xs text-slate-500">
+            {periodActive
+              ? 'Har region sirf isi period par gina gaya hai — zyada months wali sheet ko extra faida nahi.'
+              : 'All time totals: jis sheet mein zyada months hain wo bari lag sakti hai. Fair comparison ke liye year/month chunein.'}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs ml-auto">
+            <select
+              value={periodYear}
+              onChange={(e) => {
+                setPeriodYear(e.target.value);
+                setSelectedRegionKey('');
+              }}
+              aria-label="Filter by year"
+              className="h-8 px-2.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-700 cursor-pointer"
+            >
+              <option value="">All years</option>
+              {availableYears.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={periodMonth}
+              onChange={(e) => {
+                setPeriodMonth(e.target.value);
+                setSelectedRegionKey('');
+              }}
+              aria-label="Filter by month"
+              className="h-8 px-2.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-700 cursor-pointer"
+            >
+              <option value="">All months</option>
+              {MONTH_NAMES.map((name, i) => (
+                <option
+                  key={name}
+                  value={String(i + 1).padStart(2, '0')}
+                >
+                  {name}
+                </option>
+              ))}
+            </select>
+
+            {periodActive && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPeriodYear('');
+                  setPeriodMonth('');
+                  setSelectedRegionKey('');
+                }}
+                className="px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg cursor-pointer"
+              >
+                Reset period
+              </button>
+            )}
+
+        </div>
+      </div>
 
       {/* Top 4 Regional Winner KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -728,6 +864,10 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
             <p className="text-xs text-slate-500 mt-0.5">
               Compare every region fairly in USD across EUR, PLN, GBP, and USD
               sheets. Click any region row to inspect its top publishers below.
+              Showing: <strong>{periodLabel}</strong>
+              {periodActive
+                ? ' — every region is counted on this same period only, so a sheet with more months of data does not win on history alone. The mo count under each region shows how many months of data it actually has in this period.'
+                : ' — totals include every month in each sheet, so regions with more months of data can look bigger. Pick a year/month above for a fair same-period comparison.'}
             </p>
           </div>
 
@@ -921,7 +1061,9 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
                           {r.label}
                         </div>
                         <div className="text-[11px] text-slate-500">
-                          {r.sheetCount} sheet(s) · {r.monthsTracked} mo ·{' '}
+                          {r.sheetCount} sheet(s) · {r.monthsTracked}
+                          {periodActive ? `/${allMonths.length}` : ''} mo
+                          data ·{' '}
                           {r.isMultiCurrency ? 'Mixed' : r.currency}
                         </div>
                       </td>
