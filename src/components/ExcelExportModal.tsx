@@ -155,6 +155,7 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
               {(
                 [
                   ['dropped', 'Dropped & Zero'],
+                  ['high_clicks', 'High Clicks · Zero / Low'],
                   ['top', 'Top VIPs'],
                   ['rising', 'Rising (Boost)'],
                   ['consistent', 'Consistent (Long-Term)'],
@@ -175,6 +176,12 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
                 </button>
               ))}
             </div>
+            {segmentFilter === 'high_clicks' && (
+              <p className="text-[11px] text-slate-500">
+                Includes publishers with high clicks and zero or low sales
+                (sorted highest clicks first).
+              </p>
+            )}
           </div>
 
           {/* Network & Region Tabs Selector */}
@@ -210,13 +217,15 @@ export const ExcelExportModal: React.FC<ExcelExportModalProps> = ({
                 const segCount =
                   segmentFilter === 'dropped'
                     ? t.droppedCount
-                    : segmentFilter === 'top'
-                      ? t.topCount
-                      : segmentFilter === 'rising'
-                        ? t.risingCount
-                        : segmentFilter === 'consistent'
-                          ? t.consistentCount
-                          : t.totalCount;
+                    : segmentFilter === 'high_clicks'
+                      ? t.highClicksCount
+                      : segmentFilter === 'top'
+                        ? t.topCount
+                        : segmentFilter === 'rising'
+                          ? t.risingCount
+                          : segmentFilter === 'consistent'
+                            ? t.consistentCount
+                            : t.totalCount;
                 return (
                   <label
                     key={t.label}

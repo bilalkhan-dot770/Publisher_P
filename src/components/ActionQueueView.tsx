@@ -2438,6 +2438,7 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
         activeRegion={selectedRegion}
         customEmails={customEmails}
         defaultSegment={
+          activeSegment === 'high_clicks' ||
           activeSegment === 'top' ||
           activeSegment === 'rising' ||
           activeSegment === 'consistent' ||

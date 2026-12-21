@@ -8,6 +8,7 @@ import {
 
 export type ExcelSegmentOption =
   | 'dropped'
+  | 'high_clicks'
   | 'top'
   | 'rising'
   | 'consistent'
@@ -26,6 +27,7 @@ export interface ExcelTabOption {
   currency: string;
   totalCount: number;
   droppedCount: number;
+  highClicksCount: number;
   topCount: number;
   risingCount: number;
   consistentCount: number;
@@ -96,6 +98,7 @@ export function getExcelTabOptions(
       currency: meta.currency,
       totalCount: 0,
       droppedCount: 0,
+      highClicksCount: 0,
       topCount: 0,
       risingCount: 0,
       consistentCount: 0,
@@ -105,6 +108,12 @@ export function getExcelTabOptions(
     }
     cur.totalCount += 1;
     if (p.segment === 'dropped') cur.droppedCount += 1;
+    if (
+      p.segment === 'high_clicks' ||
+      p.secondaryFlags.includes('high_clicks')
+    ) {
+      cur.highClicksCount += 1;
+    }
     if (p.segment === 'top') cur.topCount += 1;
     if (p.segment === 'rising') cur.risingCount += 1;
     if (p.segment === 'consistent' || p.secondaryFlags.includes('consistent')) {
@@ -123,6 +132,12 @@ export function matchesExcelSegment(
   secondaryFlags?: PublisherSegment[]
 ): boolean {
   if (filter === 'all') return true;
+  if (filter === 'high_clicks') {
+    return (
+      segment === 'high_clicks' ||
+      Boolean(secondaryFlags && secondaryFlags.includes('high_clicks'))
+    );
+  }
   if (filter === 'consistent') {
     return (
       segment === 'consistent' ||
@@ -134,6 +149,8 @@ export function matchesExcelSegment(
 
 function segmentTitle(filter: ExcelSegmentOption): string {
   switch (filter) {
+    case 'high_clicks':
+      return 'High Clicks (Zero or Low Sales)';
     case 'top':
       return 'Top VIP Publishers';
     case 'rising':
@@ -218,6 +235,15 @@ export function exportDroppedPublishersExcel(
     g.publishers.sort((a, b) => {
       const ta = getFilteredTotals(a);
       const tb = getFilteredTotals(b);
+      if (segmentFilter === 'high_clicks') {
+        if (b.latestClicks !== a.latestClicks) {
+          return b.latestClicks - a.latestClicks;
+        }
+        if (tb.totalClicks !== ta.totalClicks) {
+          return tb.totalClicks - ta.totalClicks;
+        }
+        return ta.totalSales - tb.totalSales;
+      }
       if (tb.totalSales !== ta.totalSales) {
         return tb.totalSales - ta.totalSales;
       }
@@ -360,9 +386,11 @@ export function exportDroppedPublishersExcel(
     return { exportedCount: 0, tabCount: 0 };
   }
 
-  const prefix =
-    options?.filenamePrefix ||
-    `${segmentFilter}-publishers-by-network`;
+  const defaultPrefix =
+    segmentFilter === 'high_clicks'
+      ? 'high-clicks-zero-low-sales-by-network'
+      : `${segmentFilter}-publishers-by-network`;
+  const prefix = options?.filenamePrefix || defaultPrefix;
   const fileName = `${prefix}-${new Date().toISOString().slice(0, 10)}.xlsx`;
   XLSX.writeFile(wb, fileName);
 
