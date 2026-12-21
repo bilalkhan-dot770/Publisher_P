@@ -11,6 +11,7 @@ import { OutreachDrawer } from './components/OutreachDrawer';
 import { OutreachLogView } from './components/OutreachLogView';
 import { OverviewView } from './components/OverviewView';
 import { PublisherDetailView } from './components/PublisherDetailView';
+import { RevenueView } from './components/RevenueView';
 import { SheetsManagerView } from './components/SheetsManagerView';
 import { ThreeMonthPulseView } from './components/ThreeMonthPulseView';
 import { TopBar, ActiveTab } from './components/TopBar';
@@ -937,6 +938,7 @@ export default function App() {
       />
 
       {activeTab !== 'publisher' &&
+        activeTab !== 'revenue' &&
         activeTab !== 'usd' &&
         activeTab !== 'bonuses' &&
         activeTab !== 'outreach' && (
@@ -1036,6 +1038,18 @@ export default function App() {
             consistent12PlusCount={consistentOverviewSummary.twelvePlus}
             onOpenConsistent={() => handleJumpToSegment('consistent')}
             fxRates={fxRates}
+          />
+        )}
+
+        {activeTab === 'revenue' && (
+          <RevenueView
+            sheets={sheets}
+            insights={fullHistoryInsights}
+            fxRates={fxRates}
+            customEmails={customEmails}
+            onInspectPublisher={handleInspectPublisher}
+            onOpenOutreach={handleOpenStandardOutreach}
+            onOpenAddSheet={() => setIsAddSheetOpen(true)}
           />
         )}
 

@@ -4,6 +4,7 @@ import { LogOut, Plus, X } from 'lucide-react';
 
 export type ActiveTab =
   | 'overview'
+  | 'revenue'
   | 'usd'
   | 'regions'
   | 'queue'
@@ -42,6 +43,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const navItems: { id: ActiveTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
+    { id: 'revenue', label: 'Revenue' },
     { id: 'usd', label: 'USD Sales' },
     { id: 'regions', label: 'Top Regions' },
     { id: 'queue', label: 'Action Queue' },
