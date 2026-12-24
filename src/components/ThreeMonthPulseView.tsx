@@ -594,12 +594,12 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                3-Month Publisher Performance &amp; Auto Email
+                Last 3 Months Partner Check &amp; Emails
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Enter or verify publisher Email IDs inline, select multiple
-                publishers, and launch all auto-drafted emails directly in
-                Outlook.
+                Quickly see who grew, dropped, or got clicks without sales over
+                the last 3 months. Add email addresses right in the list and send
+                ready-made emails in Outlook.
               </p>
             </div>
 

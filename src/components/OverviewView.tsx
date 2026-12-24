@@ -3,6 +3,7 @@ import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
+  BookOpen,
   FileSpreadsheet,
   Mail,
   MousePointerClick,
@@ -44,6 +45,7 @@ interface OverviewViewProps {
   consistentCount?: number;
   consistent12PlusCount?: number;
   onOpenConsistent?: () => void;
+  onOpenGuide?: () => void;
   /** FX rates used to convert every sheet's money figures to USD. When
       omitted, the app's default rates are used. */
   fxRates?: FxRatesConfig;
@@ -72,6 +74,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   consistentCount = 0,
   consistent12PlusCount = 0,
   onOpenConsistent,
+  onOpenGuide,
   fxRates = DEFAULT_FX_RATES,
 }) => {
   const [hoveredMonthKey, setHoveredMonthKey] = useState<string | null>(null);
@@ -308,6 +311,28 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Calm plain-English intro header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold text-slate-900">
+            Your Sales &amp; Partner Summary
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            All money is shown in US dollars ($). Click any card below to jump straight to partners that need your attention.
+          </p>
+        </div>
+        {onOpenGuide && (
+          <button
+            type="button"
+            onClick={onOpenGuide}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-blue-700" />
+            Simple Guide
+          </button>
+        )}
+      </div>
+
       {/* Banner if only summary data exists (no individual publisher tabs loaded yet) */}
       {!hasPublisherTabs && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -374,8 +399,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <div className="text-xs font-medium text-slate-500">
             {totals.isMonthFocused
-              ? `Brand Sales (${totals.latest?.monthLabel || 'Selected Month'}, USD)`
-              : 'Total Brand Sales (Revenue, USD)'}
+              ? `Total Sales (${totals.latest?.monthLabel || 'Month'}, USD)`
+              : 'Total Sales (USD)'}
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
@@ -383,6 +408,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </span>
             {totals.latest && totals.latest.revenueChangePct !== null && (
               <span
+                title="Change compared to the month right before"
                 className={`inline-flex items-center gap-0.5 text-xs font-mono font-medium tabular-nums ${
                   totals.latest.revenueChangePct >= 0
                     ? 'text-emerald-700'
@@ -395,7 +421,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   <ArrowDownRight className="w-3.5 h-3.5" />
                 )}
                 {totals.latest.revenueChangePct >= 0 ? '+' : ''}
-                {totals.latest.revenueChangePct.toFixed(1)}% MoM
+                {totals.latest.revenueChangePct.toFixed(1)}% vs last mo
               </span>
             )}
           </div>
@@ -421,10 +447,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500">
+          <div
+            className="text-xs font-medium text-slate-500"
+            title="The commission fee paid to partners for bringing sales"
+          >
             {totals.isMonthFocused
-              ? `Publisher Commission (${totals.latest?.monthLabel || 'Month'}, USD)`
-              : 'Publisher Commission (Payout, USD)'}
+              ? `Partner Payout (${totals.latest?.monthLabel || 'Month'}, USD)`
+              : 'Partner Payout (Commission, USD)'}
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
@@ -458,17 +487,23 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500">
+          <div
+            className="text-xs font-medium text-slate-500"
+            title="Buy Rate shows how many orders happened out of every 100 clicks"
+          >
             {totals.isMonthFocused
-              ? `Clicks & Orders (${totals.latest?.monthLabel || 'Month'})`
-              : 'Clicks & Transactions'}
+              ? `Orders & Clicks (${totals.latest?.monthLabel || 'Month'})`
+              : 'Orders & Clicks'}
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
               {formatInt(totals.totalTransactions)}
             </span>
-            <span className="text-xs font-mono text-slate-600 tabular-nums">
-              {totals.avgCr.toFixed(2)}% CR
+            <span
+              title="Out of 100 clicks, how many turned into orders"
+              className="text-xs font-mono text-slate-600 tabular-nums"
+            >
+              {totals.avgCr.toFixed(2)}% buy rate
             </span>
           </div>
           <div className="mt-2 text-xs text-slate-500">
@@ -563,7 +598,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-emerald-700 flex items-center gap-1.5">
               <TrendingUp className="w-4 h-4" />
-              Rising Micro-Publishers
+              Growing Small Partners
             </span>
             <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-emerald-700 transition-colors" />
           </div>
@@ -573,17 +608,17 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </span>
             <span className="text-xs text-slate-500">
               {hasPublisherTabs
-                ? `publishers (${formatCurrency(
+                ? `partners (${formatCurrency(
                     segments.risingTotal,
                     currency,
                     true
                   )} latest mo)`
-                : 'Requires publisher-level tabs'}
+                : 'Add Google Sheets for partner lists'}
             </span>
           </div>
           <p className="mt-2 text-xs text-slate-600">
-            New or smaller partners generating steady/growing sales ($50–$1,500)
-            ready to scale with exclusive codes or commission bumps.
+            Smaller or newer partners making steady sales ($50–$1,500). Good
+            pick to reward and help grow faster.
           </p>
         </button>
 
@@ -595,7 +630,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-amber-700 flex items-center gap-1.5">
               <MousePointerClick className="w-4 h-4" />
-              High Clicks, Zero/Low Sales
+              Many Clicks, No Sales
             </span>
             <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-amber-700 transition-colors" />
           </div>
@@ -605,13 +640,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </span>
             <span className="text-xs text-slate-500">
               {hasPublisherTabs
-                ? `publishers (${formatInt(segments.wastedClicks)} clicks)`
-                : 'Requires publisher-level tabs'}
+                ? `partners (${formatInt(segments.wastedClicks)} clicks)`
+                : 'Add Google Sheets for partner lists'}
             </span>
           </div>
           <p className="mt-2 text-xs text-slate-600">
-            Partners sending strong click volume without converting. Check
-            broken links, expired coupons, or offer fit.
+            Partners sending lots of visitors without buying. Check for broken
+            links or expired coupons.
           </p>
         </button>
 
@@ -623,7 +658,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-blue-700 flex items-center gap-1.5">
               <UserPlus className="w-4 h-4" />
-              New Publishers Joined
+              Newly Joined Partners
             </span>
             <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-blue-700 transition-colors" />
           </div>
@@ -640,8 +675,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </span>
           </div>
           <p className="mt-2 text-xs text-slate-600">
-            Newly onboarded partners by Date of Joining (including $0-sales
-            signups). View all names &amp; IDs by month.
+            New partners who signed up recently (even with $0 sales so far).
+            Browse names and IDs by month.
           </p>
         </button>
       </div>
@@ -650,7 +685,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="bg-white border border-slate-200 rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="text-slate-700">
             <strong className="text-slate-900">
-              New Publisher Bonus Program (Latest Cohort):
+              New Partner Bonus Program (Latest 2 Months):
             </strong>{' '}
             <span className="font-mono tabular-nums font-semibold text-emerald-700">
               {formatInt(bonusEligibleCount)} eligible

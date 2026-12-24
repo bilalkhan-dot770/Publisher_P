@@ -596,11 +596,11 @@ export const OutreachLogView: React.FC<OutreachLogViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Log Publisher Email &amp; Follow-Up
+              Email History &amp; Follow-Ups
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Record a single publisher or select a sheet and paste a list of
-              Publisher / Partner IDs to bulk-load and log them at once.
+              Keep track of partners you already contacted. Add one partner at a
+              time, or paste a list of IDs to save many at once.
             </p>
           </div>
 

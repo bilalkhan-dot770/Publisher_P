@@ -855,18 +855,18 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
     label: string;
     count: number;
   }> = [
-    { id: 'all', label: 'All Publishers', count: counts.all },
-    { id: 'dropped', label: 'Dropped & Zero', count: counts.dropped },
-    { id: 'rising', label: 'Rising (Boost)', count: counts.rising },
+    { id: 'all', label: 'All Partners', count: counts.all },
+    { id: 'dropped', label: 'Dropped / Stopped', count: counts.dropped },
+    { id: 'rising', label: 'Rising Fast', count: counts.rising },
     {
       id: 'high_clicks',
       label: 'High Clicks · 0 Sales',
       count: counts.high_clicks,
     },
-    { id: 'top', label: 'Top VIPs', count: counts.top },
+    { id: 'top', label: 'Top Earners', count: counts.top },
     {
       id: 'consistent',
-      label: 'Consistent (Long-Term)',
+      label: 'Consistent (Steady)',
       count: counts.consistent,
     },
     { id: 'new', label: 'New', count: counts.new },
@@ -2214,9 +2214,10 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                     <button
                       type="button"
                       onClick={() => toggleSort('momChangePct')}
+                      title="Percentage up (+) or down (-) compared to last month"
                       className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                     >
-                      MoM %
+                      vs Last Mo
                       <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </th>
@@ -2224,14 +2225,15 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                     <button
                       type="button"
                       onClick={() => toggleSort('latestClicks')}
+                      title="Clicks sent, orders made, and buy rate (%)"
                       className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                     >
                       Clicks / Orders
                       <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </th>
-                  <th className="py-2.5 px-3">Insight &amp; Flag</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Publisher Type</th>
+                  <th className="py-2.5 px-3">Why Flagged</th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Partner Type</th>
                   <th className="py-2.5 px-4 text-right">Action</th>
                 </tr>
               </thead>

@@ -563,13 +563,12 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-start justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
-            New Publisher Bonus Program
+            New Partner Bonus Program
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Active Cohort:{' '}
+            Checking partners who joined in:{' '}
             <strong className="text-slate-800">{activeCohortLabel}</strong> ·
-            Only publishers who joined in this window and generated target sales
-            qualify automatically when sheets update.
+            Partners who reach your sales goal qualify automatically when your sheets update.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">

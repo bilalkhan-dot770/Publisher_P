@@ -63,12 +63,12 @@ export const SheetsManagerView: React.FC<SheetsManagerViewProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Connected Affiliate Sheets &amp; CSV Imports
+              My Spreadsheets &amp; CSV Files
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Manage all your network and region spreadsheets. Transfer all
-              synced sheets &amp; email logs between domains (e.g. AI Studio to
-              Cloudflare) with Backup Export / Import.
+              Add, update, or remove your connected Google Sheets and CSV files.
+              Use Backup Export / Import to move your saved sheets and email
+              history to another computer.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -79,7 +79,7 @@ export const SheetsManagerView: React.FC<SheetsManagerViewProps> = ({
                   onExportBackup();
                   setBackupNotice({
                     type: 'ok',
-                    text: `Exported backup JSON with ${sheets.length} sheet(s). Open your Cloudflare site and click "Import Backup (.json)" to restore everything instantly.`,
+                    text: `Saved backup file with ${sheets.length} sheet(s). On another computer, click "Import Backup (.json)" to bring everything back.`,
                   });
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"

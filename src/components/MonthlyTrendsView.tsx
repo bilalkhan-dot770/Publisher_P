@@ -408,20 +408,35 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
                 <th className="py-2.5 px-4">Month</th>
-                <th className="py-2.5 px-3 text-right">Sales (Revenue, USD)</th>
-                <th className="py-2.5 px-3 text-right">Pub Payout (Comm., USD)</th>
+                <th className="py-2.5 px-3 text-right">Sales (USD)</th>
+                <th
+                  className="py-2.5 px-3 text-right"
+                  title="Commission fee paid to partners"
+                >
+                  Partner Payout
+                </th>
                 <th className="py-2.5 px-3 text-right">Clicks</th>
                 <th className="py-2.5 px-3 text-right">Orders</th>
-                <th className="py-2.5 px-3 text-right">CR %</th>
+                <th
+                  className="py-2.5 px-3 text-right"
+                  title="Out of 100 clicks, how many turned into orders"
+                >
+                  Buy Rate
+                </th>
                 <th className="py-2.5 px-3 text-right">Listed</th>
-                <th className="py-2.5 px-3 text-right">With Sales</th>
+                <th className="py-2.5 px-3 text-right">Made Sales</th>
                 <th className="py-2.5 px-3 text-right text-blue-700">
                   New Joined
                 </th>
-                <th className="py-2.5 px-3 text-right">New Pub Rev</th>
-                <th className="py-2.5 px-3 text-right">Old Pub Rev</th>
-                <th className="py-2.5 px-3 text-right">New Share</th>
-                <th className="py-2.5 px-4 text-right">MoM Change</th>
+                <th className="py-2.5 px-3 text-right">New Sales</th>
+                <th className="py-2.5 px-3 text-right">Returning Sales</th>
+                <th className="py-2.5 px-3 text-right">New %</th>
+                <th
+                  className="py-2.5 px-4 text-right"
+                  title="Change compared to the month before"
+                >
+                  vs Last Mo
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">

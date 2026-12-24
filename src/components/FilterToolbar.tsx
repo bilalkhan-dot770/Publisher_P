@@ -325,18 +325,18 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
             )}
 
             <select
-              aria-label="Filter by Revenue Tier"
+              aria-label="Filter by Sales Size"
               value={selectedTier}
               onChange={(e) =>
                 onChangeTier(e.target.value as RevenueTierFilter)
               }
               className="h-9 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
             >
-              <option value="all">All Sales Tiers</option>
-              <option value="zero">Zero Sales (0)</option>
-              <option value="micro">Micro (1 – 500)</option>
-              <option value="mid">Mid-Tier (500 – 2,000)</option>
-              <option value="top">Top Performers (2,000+)</option>
+              <option value="all">All Sales Sizes</option>
+              <option value="zero">No Sales (0)</option>
+              <option value="micro">Small (1 – 500)</option>
+              <option value="mid">Medium (500 – 2,000)</option>
+              <option value="top">Top Earners (2,000+)</option>
             </select>
 
             <div className="relative">
@@ -345,7 +345,7 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => onChangeSearch(e.target.value)}
-                placeholder="Search publisher name, ID, email..."
+                placeholder="Search name, ID, or email..."
                 className="h-9 pl-8 pr-3 w-48 sm:w-56 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-600"
               />
             </div>
@@ -357,7 +357,7 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
                 className="inline-flex items-center gap-1 h-9 px-2.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                Reset
+                Clear
               </button>
             )}
           </div>
@@ -374,10 +374,10 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
                   className={`w-3.5 h-3.5 ${isSyncingAll ? 'animate-spin' : ''}`}
                 />
                 {isSyncingAll
-                  ? 'Syncing...'
+                  ? 'Updating...'
                   : hasGoogleToken
-                    ? 'Sync Live Sheets'
-                    : 'Connect & Sync'}
+                    ? 'Update Sheets'
+                    : 'Connect & Update'}
               </button>
             )}
             <button

@@ -1700,9 +1700,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleSort('conversionRate')}
+                    title="Out of 100 clicks, how many turned into orders"
                     className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                   >
-                    CR %
+                    Buy Rate
                     {renderSortIcon('conversionRate')}
                   </button>
                 </th>
@@ -1710,9 +1711,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleSort('aovUsd')}
+                    title="Average Order Value — total sales divided by orders"
                     className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                   >
-                    AOV
+                    Avg Order
                     {renderSortIcon('aovUsd')}
                   </button>
                 </th>
@@ -1720,9 +1722,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleSort('epcUsd')}
+                    title="Earnings Per Click — average sales brought in per click"
                     className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                   >
-                    EPC
+                    Per Click
                     {renderSortIcon('epcUsd')}
                   </button>
                 </th>
@@ -1730,9 +1733,10 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   <button
                     type="button"
                     onClick={() => toggleSort('roas')}
+                    title="Commission paid to partners and return earned per $1 paid (ROAS)"
                     className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
                   >
-                    Comm · ROAS
+                    Payout · Return
                     {renderSortIcon('roas')}
                   </button>
                 </th>

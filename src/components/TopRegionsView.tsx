@@ -859,15 +859,14 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
           <div>
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <Globe2 className="w-4 h-4 text-blue-700" />
-              Region Performance Leaderboard (Normalized to USD)
+              Top Countries &amp; Regions (All in USD)
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Compare every region fairly in USD across EUR, PLN, GBP, and USD
-              sheets. Click any region row to inspect its top publishers below.
-              Showing: <strong>{periodLabel}</strong>
+              Compare every country fairly in US dollars. Click any row to see
+              its top partners below. Showing: <strong>{periodLabel}</strong>
               {periodActive
-                ? ' — every region is counted on this same period only, so a sheet with more months of data does not win on history alone. The mo count under each region shows how many months of data it actually has in this period.'
-                : ' — totals include every month in each sheet, so regions with more months of data can look bigger. Pick a year/month above for a fair same-period comparison.'}
+                ? ' (only this selected period is counted for a fair comparison).'
+                : ' (all available months — pick a year or month above to compare the same period fairly).'}
             </p>
           </div>
 

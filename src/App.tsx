@@ -11,6 +11,7 @@ import { OutreachDrawer } from './components/OutreachDrawer';
 import { OutreachLogView } from './components/OutreachLogView';
 import { OverviewView } from './components/OverviewView';
 import { PublisherDetailView } from './components/PublisherDetailView';
+import { QuickGuideModal } from './components/QuickGuideModal';
 import { RevenueView } from './components/RevenueView';
 import { SheetsManagerView } from './components/SheetsManagerView';
 import { ThreeMonthPulseView } from './components/ThreeMonthPulseView';
@@ -157,6 +158,7 @@ function loadSavedJson<T>(key: string, fallback: T): T {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
+  const [isGuideOpen, setIsGuideOpen] = useState(false);
   const [sheets, setSheets] = useState<LinkedSheet[]>(loadSavedSheets);
   const sheetsRef = useRef<LinkedSheet[]>(sheets);
   sheetsRef.current = sheets;
@@ -935,6 +937,7 @@ export default function App() {
         onGoogleLogin={handleGoogleLogin}
         onLogout={handleLogout}
         onOpenAddSheet={() => setIsAddSheetOpen(true)}
+        onOpenGuide={() => setIsGuideOpen(true)}
       />
 
       {activeTab !== 'publisher' &&
@@ -1037,6 +1040,7 @@ export default function App() {
             consistentCount={consistentOverviewSummary.total}
             consistent12PlusCount={consistentOverviewSummary.twelvePlus}
             onOpenConsistent={() => handleJumpToSegment('consistent')}
+            onOpenGuide={() => setIsGuideOpen(true)}
             fxRates={fxRates}
           />
         )}
@@ -1236,6 +1240,11 @@ export default function App() {
           setActiveOutreachBonusCtx(null);
           setActiveOutreachContextSegment(null);
         }}
+      />
+
+      <QuickGuideModal
+        isOpen={isGuideOpen}
+        onClose={() => setIsGuideOpen(false)}
       />
     </div>
   );

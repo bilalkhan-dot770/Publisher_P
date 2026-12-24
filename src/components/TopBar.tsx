@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
-import { LogOut, Plus, X } from 'lucide-react';
+import { ChevronDown, LogOut, Plus, X } from 'lucide-react';
 
 export type ActiveTab =
   | 'overview'
@@ -27,7 +27,84 @@ interface TopBarProps {
   onGoogleLogin: () => void;
   onLogout: () => void;
   onOpenAddSheet: () => void;
+  onOpenGuide?: () => void;
 }
+
+type MenuGroupId = 'sales' | 'partners' | 'more';
+
+interface SubNavItem {
+  id: ActiveTab;
+  label: string;
+  desc: string;
+}
+
+const SALES_ITEMS: SubNavItem[] = [
+  {
+    id: 'revenue',
+    label: 'Monthly Revenue',
+    desc: 'See if sales went up or down each month',
+  },
+  {
+    id: 'usd',
+    label: 'All Sales in USD',
+    desc: 'Every country converted into US dollars',
+  },
+  {
+    id: 'regions',
+    label: 'Top Countries',
+    desc: 'Which countries bring the most sales',
+  },
+  {
+    id: 'trends',
+    label: 'Month by Month',
+    desc: 'Compare growth across every month',
+  },
+];
+
+const PARTNER_ITEMS: SubNavItem[] = [
+  {
+    id: 'queue',
+    label: 'Need Attention',
+    desc: 'Dropped, rising, consistent, and new partners',
+  },
+  {
+    id: 'pulse3m',
+    label: 'Last 3 Months Check',
+    desc: 'Quick 3-month partner review & bulk emails',
+  },
+  {
+    id: 'bonuses',
+    label: 'Bonus Program',
+    desc: 'New partners close to earning a bonus',
+  },
+];
+
+const MORE_ITEMS: SubNavItem[] = [
+  {
+    id: 'outreach',
+    label: 'Email History',
+    desc: 'Track partners you already contacted',
+  },
+  {
+    id: 'sheets',
+    label: 'My Sheets',
+    desc: 'Add, sync, or back up your spreadsheets',
+  },
+];
+
+const MOBILE_ITEMS: Array<{ id: ActiveTab; label: string }> = [
+  { id: 'overview', label: 'Home' },
+  { id: 'revenue', label: 'Monthly Revenue' },
+  { id: 'usd', label: 'All in USD' },
+  { id: 'regions', label: 'Top Countries' },
+  { id: 'queue', label: 'Need Attention' },
+  { id: 'pulse3m', label: 'Last 3 Months' },
+  { id: 'trends', label: 'Month by Month' },
+  { id: 'events', label: 'Events' },
+  { id: 'bonuses', label: 'Bonus Program' },
+  { id: 'outreach', label: 'Email History' },
+  { id: 'sheets', label: 'My Sheets' },
+];
 
 export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
@@ -40,55 +117,183 @@ export const TopBar: React.FC<TopBarProps> = ({
   onGoogleLogin,
   onLogout,
   onOpenAddSheet,
+  onOpenGuide,
 }) => {
-  const navItems: { id: ActiveTab; label: string }[] = [
-    { id: 'overview', label: 'Overview' },
-    { id: 'revenue', label: 'Revenue' },
-    { id: 'usd', label: 'USD Sales' },
-    { id: 'regions', label: 'Top Regions' },
-    { id: 'queue', label: 'Action Queue' },
-    { id: 'trends', label: 'Monthly Trends' },
-    { id: 'events', label: 'Events' },
-    { id: 'bonuses', label: 'Bonus Program' },
-    { id: 'outreach', label: 'Email Log' },
-    { id: 'pulse3m', label: '3M Pulse' },
-    { id: 'sheets', label: 'Connected Sheets' },
-  ];
+  const [openMenu, setOpenMenu] = useState<MenuGroupId | null>(null);
+  const navRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!openMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (navRef.current && !navRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [openMenu]);
+
+  const isSalesActive = SALES_ITEMS.some((i) => i.id === activeTab);
+  const isPartnersActive = PARTNER_ITEMS.some((i) => i.id === activeTab);
+  const isMoreActive = MORE_ITEMS.some((i) => i.id === activeTab);
+
+  const pickTab = (id: ActiveTab) => {
+    onSelectTab(id);
+    setOpenMenu(null);
+  };
+
+  const renderDropdown = (
+    groupId: MenuGroupId,
+    label: string,
+    isActive: boolean,
+    items: SubNavItem[],
+    includeGuide?: boolean
+  ) => {
+    const isOpen = openMenu === groupId;
+    return (
+      <div className="relative">
+        <button
+          type="button"
+          onClick={() => setOpenMenu(isOpen ? null : groupId)}
+          aria-expanded={isOpen}
+          aria-haspopup="menu"
+          className={`inline-flex items-center gap-1 py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            isActive || isOpen
+              ? 'border-blue-700 text-slate-900'
+              : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
+          }`}
+        >
+          <span>{label}</span>
+          <ChevronDown
+            className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+              isOpen ? 'rotate-180 text-slate-700' : ''
+            }`}
+          />
+        </button>
+
+        {isOpen && (
+          <div
+            role="menu"
+            className="absolute left-0 top-full -mt-1 w-72 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-50"
+          >
+            {items.map((item) => {
+              const selected = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => pickTab(item.id)}
+                  className={`w-full text-left px-3 py-2.5 rounded-lg transition-colors cursor-pointer ${
+                    selected
+                      ? 'bg-blue-50 text-blue-900'
+                      : 'hover:bg-slate-50 text-slate-900'
+                  }`}
+                >
+                  <div className="text-xs font-semibold leading-tight">
+                    {item.label}
+                  </div>
+                  <div
+                    className={`text-[11px] mt-0.5 leading-snug ${
+                      selected ? 'text-blue-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {item.desc}
+                  </div>
+                </button>
+              );
+            })}
+            {includeGuide && onOpenGuide && (
+              <div className="mt-1 pt-1 border-t border-slate-100">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onOpenGuide();
+                  }}
+                  className="w-full text-left px-3 py-2.5 rounded-lg hover:bg-slate-50 text-slate-900 cursor-pointer"
+                >
+                  <div className="text-xs font-semibold leading-tight">
+                    Simple Guide
+                  </div>
+                  <div className="text-[11px] mt-0.5 text-slate-500 leading-snug">
+                    Plain-English walkthrough &amp; word meanings
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <header className="sticky top-0 z-30 bg-white border-b border-slate-200">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 lg:gap-8">
+      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6 lg:gap-8">
         {/* Zone 1: Single-line Brand Wordmark */}
         <button
           type="button"
-          onClick={() => onSelectTab('overview')}
+          onClick={() => pickTab('overview')}
           className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded"
         >
           AffiliatePulse
         </button>
 
-        {/* Zone 2: Concise single-line nav links */}
+        {/* Zone 2: 5 clean, human-friendly nav groups (zero clipping/scrollbar) */}
         <nav
+          ref={navRef}
           aria-label="Primary"
-          className="hidden md:flex items-center gap-3 xl:gap-5 text-[13px] xl:text-sm font-medium overflow-x-auto"
+          className="hidden md:flex items-center gap-6 xl:gap-7 text-sm font-medium"
         >
-          {navItems.map((item) => {
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onSelectTab(item.id)}
-                className={`py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  isActive
-                    ? 'border-blue-700 text-slate-900'
-                    : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
+          <button
+            type="button"
+            onClick={() => pickTab('overview')}
+            className={`py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'overview'
+                ? 'border-blue-700 text-slate-900'
+                : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
+            }`}
+          >
+            Home
+          </button>
+
+          {renderDropdown('sales', 'Sales', isSalesActive, SALES_ITEMS)}
+          {renderDropdown(
+            'partners',
+            'Partners',
+            isPartnersActive,
+            PARTNER_ITEMS
+          )}
+
+          <button
+            type="button"
+            onClick={() => pickTab('events')}
+            className={`py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'events'
+                ? 'border-blue-700 text-slate-900'
+                : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
+            }`}
+          >
+            Events
+          </button>
+
+          {renderDropdown(
+            'more',
+            'More',
+            isMoreActive,
+            MORE_ITEMS,
+            true
+          )}
+
           {inspectedPublisherName && (
             <div
               className={`inline-flex items-center gap-1.5 py-5 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
@@ -99,8 +304,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             >
               <button
                 type="button"
-                onClick={() => onSelectTab('publisher')}
-                className="max-w-[160px] truncate cursor-pointer"
+                onClick={() => pickTab('publisher')}
+                className="max-w-[150px] truncate cursor-pointer"
                 title={inspectedPublisherName}
               >
                 {inspectedPublisherName}
@@ -109,7 +314,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 <button
                   type="button"
                   onClick={onClosePublisherTab}
-                  aria-label="Close publisher report tab"
+                  aria-label="Close partner report tab"
                   className="p-0.5 text-slate-400 hover:text-slate-800 rounded cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -170,6 +375,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 type="button"
                 onClick={onLogout}
                 title="Sign out"
+                aria-label="Sign out"
                 className="p-2 text-slate-500 hover:text-slate-900 rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
@@ -189,13 +395,13 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* Mobile Nav */}
       <div className="md:hidden border-t border-slate-100 px-4 py-2 flex items-center gap-2 overflow-x-auto">
-        {navItems.map((item) => {
+        {MOBILE_ITEMS.map((item) => {
           const isActive = activeTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => onSelectTab(item.id)}
+              onClick={() => pickTab(item.id)}
               className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
                 isActive
                   ? 'bg-blue-50 text-blue-700'
@@ -206,10 +412,19 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
           );
         })}
+        {onOpenGuide && (
+          <button
+            type="button"
+            onClick={onOpenGuide}
+            className="px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 text-blue-700 hover:bg-blue-50"
+          >
+            Guide
+          </button>
+        )}
         {inspectedPublisherName && (
           <button
             type="button"
-            onClick={() => onSelectTab('publisher')}
+            onClick={() => pickTab('publisher')}
             className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 max-w-[160px] truncate ${
               activeTab === 'publisher'
                 ? 'bg-blue-50 text-blue-700'

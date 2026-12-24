@@ -231,7 +231,7 @@ export const UsdSummaryView: React.FC<UsdSummaryViewProps> = ({
                   <ArrowDownRight className="w-3.5 h-3.5" />
                 )}
                 {totals.latest.momPct >= 0 ? '+' : ''}
-                {totals.latest.momPct.toFixed(1)}% MoM
+                {totals.latest.momPct.toFixed(1)}% vs last mo
               </span>
             )}
           </div>
@@ -407,7 +407,12 @@ export const UsdSummaryView: React.FC<UsdSummaryViewProps> = ({
                 <th className="py-2.5 px-4 text-right bg-blue-50/70 text-blue-900">
                   Total Sales (USD)
                 </th>
-                <th className="py-2.5 px-4 text-right">MoM %</th>
+                <th
+                  className="py-2.5 px-4 text-right"
+                  title="Percentage up (+) or down (-) compared to the month before"
+                >
+                  vs Last Mo
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
