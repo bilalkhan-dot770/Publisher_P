@@ -24,6 +24,8 @@ interface EventsPlannerPanelProps {
   dateOverrides: EventDateOverrides;
   selectedEventId: string;
   onSelectEvent: (eventId: string, year: number) => void;
+  embedded?: boolean;
+  defaultOpenTaskForm?: boolean;
 }
 
 interface EventTask {
@@ -81,10 +83,12 @@ export const EventsPlannerPanel: React.FC<EventsPlannerPanelProps> = ({
   dateOverrides,
   selectedEventId,
   onSelectEvent,
+  embedded = false,
+  defaultOpenTaskForm = false,
 }) => {
   const today = todayIso();
   const [isOpen, setIsOpen] = useState<boolean>(() =>
-    loadStored<boolean>(PLANNER_OPEN_KEY, false)
+    embedded ? true : loadStored<boolean>(PLANNER_OPEN_KEY, false)
   );
   const [tasks, setTasks] = useState<EventTask[]>(() =>
     loadStored<EventTask[]>(TASKS_KEY, [])
@@ -96,12 +100,12 @@ export const EventsPlannerPanel: React.FC<EventsPlannerPanelProps> = ({
   const [taskEventId, setTaskEventId] = useState(selectedEventId);
   const [taskDueDate, setTaskDueDate] = useState(today);
   const [taskRegion, setTaskRegion] = useState('All regions');
-  const [showTaskForm, setShowTaskForm] = useState(false);
+  const [showTaskForm, setShowTaskForm] = useState(defaultOpenTaskForm);
 
   const toggleOpen = (nextVal?: boolean) => {
     const target = typeof nextVal === 'boolean' ? nextVal : !isOpen;
     setIsOpen(target);
-    saveStored(PLANNER_OPEN_KEY, target);
+    if (!embedded) saveStored(PLANNER_OPEN_KEY, target);
   };
 
   const regions = useMemo(
@@ -189,68 +193,96 @@ export const EventsPlannerPanel: React.FC<EventsPlannerPanelProps> = ({
     saveStored(NOTES_KEY, next);
   };
 
-  return (
-    <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-      <div
-        className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 ${
-          isOpen ? 'border-b border-slate-200' : ''
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => toggleOpen()}
-          className="flex flex-wrap items-center gap-2.5 text-left cursor-pointer"
-        >
-          <CalendarDays className="w-4 h-4 text-blue-700 shrink-0" />
-          <span className="text-sm font-semibold text-slate-900">
-            Event Planner
-          </span>
-          {nextEvent && (
-            <span className="text-xs text-slate-600">
-              · Next:{' '}
-              <strong className="text-slate-800">{nextEvent.event.name}</strong>{' '}
-              ({formatDate(nextEvent.date)}
-              {nextEvent.region !== 'All regions'
-                ? ` · ${nextEvent.region}`
-                : ''}
-              )
-            </span>
-          )}
-          <span className="text-xs text-slate-500 font-mono tabular-nums">
-            · {activeTasks.length} open task{activeTasks.length === 1 ? '' : 's'}
-          </span>
-        </button>
+  const Wrapper: React.ElementType = embedded ? 'div' : 'section';
 
-        <div className="flex items-center gap-2 text-xs">
+  return (
+    <Wrapper
+      className={
+        embedded
+          ? 'overflow-hidden'
+          : 'bg-white border border-slate-200 rounded-xl overflow-hidden'
+      }
+    >
+      {embedded ? (
+        <div className="px-5 py-3 bg-[#f9fafb] border-b border-[#e5e7eb] flex flex-wrap items-center justify-between gap-3">
+          <span className="text-[13px] font-medium text-[#4b5563]">
+            {activeTasks.length} open reminder{activeTasks.length === 1 ? '' : 's'}
+            {nextEvent ? ` · Next: ${nextEvent.event.name} (${formatDate(nextEvent.date)})` : ''}
+          </span>
           <button
             type="button"
             onClick={() => {
               setTaskEventId(selectedEventId);
-              if (!isOpen) toggleOpen(true);
-              setShowTaskForm((open) => (isOpen ? !open : true));
+              setShowTaskForm((open) => !open);
             }}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-slate-900 text-white hover:bg-slate-800 font-medium cursor-pointer"
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[8px] bg-[#111827] text-white hover:bg-[#1f2937] text-[13px] font-semibold cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             Add Reminder
           </button>
+        </div>
+      ) : (
+        <div
+          className={`px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 ${
+            isOpen ? 'border-b border-slate-200' : ''
+          }`}
+        >
           <button
             type="button"
             onClick={() => toggleOpen()}
-            aria-expanded={isOpen}
-            className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100 font-medium cursor-pointer"
+            className="flex flex-wrap items-center gap-2.5 text-left cursor-pointer"
           >
-            {isOpen ? 'Hide Planner' : 'Open Planner'}
-            {isOpen ? (
-              <ChevronUp className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5" />
+            <CalendarDays className="w-4 h-4 text-blue-700 shrink-0" />
+            <span className="text-sm font-semibold text-slate-900">
+              Event Planner
+            </span>
+            {nextEvent && (
+              <span className="text-xs text-slate-600">
+                · Next:{' '}
+                <strong className="text-slate-800">{nextEvent.event.name}</strong>{' '}
+                ({formatDate(nextEvent.date)}
+                {nextEvent.region !== 'All regions'
+                  ? ` · ${nextEvent.region}`
+                  : ''}
+                )
+              </span>
             )}
+            <span className="text-xs text-slate-500 font-mono tabular-nums">
+              · {activeTasks.length} open task{activeTasks.length === 1 ? '' : 's'}
+            </span>
           </button>
-        </div>
-      </div>
 
-      {isOpen && showTaskForm && (
+          <div className="flex items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                setTaskEventId(selectedEventId);
+                if (!isOpen) toggleOpen(true);
+                setShowTaskForm((open) => (isOpen ? !open : true));
+              }}
+              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-slate-900 text-white hover:bg-slate-800 font-medium cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Reminder
+            </button>
+            <button
+              type="button"
+              onClick={() => toggleOpen()}
+              aria-expanded={isOpen}
+              className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100 font-medium cursor-pointer"
+            >
+              {isOpen ? 'Hide Planner' : 'Open Planner'}
+              {isOpen ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {(embedded || isOpen) && showTaskForm && (
         <form
           onSubmit={addTask}
           className="p-4 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5"
@@ -305,7 +337,7 @@ export const EventsPlannerPanel: React.FC<EventsPlannerPanelProps> = ({
         </form>
       )}
 
-      {isOpen && (
+      {(embedded || isOpen) && (
         <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
           <div className="p-4">
             <div className="flex items-center gap-2 mb-3">
@@ -434,6 +466,6 @@ export const EventsPlannerPanel: React.FC<EventsPlannerPanelProps> = ({
           </div>
         </div>
       )}
-    </section>
+    </Wrapper>
   );
 };

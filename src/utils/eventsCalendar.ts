@@ -412,6 +412,46 @@ export type EventDataSource =
   | 'month_fallback'
   | 'no_data';
 
+export function isMonthInProgress(monthKey: string, now: Date = new Date()): boolean {
+  const m = monthKey.match(/^(\d{4})-(\d{2})$/);
+  if (!m) return false;
+  const year = Number(m[1]);
+  const month = Number(m[2]); // 1..12
+  const todayYear = now.getFullYear();
+  const todayMonth = now.getMonth() + 1; // 1..12
+  const todayDay = now.getDate();
+  if (year > todayYear || (year === todayYear && month > todayMonth)) {
+    return true;
+  }
+  if (year === todayYear && month === todayMonth) {
+    const lastDayOfMonth = new Date(year, month, 0).getDate();
+    return todayDay < lastDayOfMonth;
+  }
+  return false;
+}
+
+export function getDataCheckReasons(metrics: {
+  usdRevenue: number;
+  usdCommission: number;
+  clicks: number;
+  orders: number;
+}): string[] {
+  const reasons: string[] = [];
+  const cr = metrics.clicks > 0 ? (metrics.orders / metrics.clicks) * 100 : 0;
+  if (metrics.clicks > 0 && cr > 100) {
+    reasons.push('Conversion rate above 100% (orders > clicks)');
+  } else if (metrics.orders > 0 && metrics.clicks === 0) {
+    reasons.push('Orders recorded with 0 clicks');
+  }
+  if (
+    (metrics.usdRevenue > 0 && metrics.usdCommission > metrics.usdRevenue) ||
+    (metrics.usdRevenue === 0 && metrics.usdCommission > 0)
+  ) {
+    reasons.push('Commission higher than sales');
+  }
+  return reasons;
+}
+
 export interface EventRegionMetric {
   region: string;
   baseRegion: string;
@@ -440,6 +480,13 @@ export interface EventRegionMetric {
   prevOrders: number;
   prevClicks: number;
   dailyRowsCount: number;
+  isCurrentInProgress: boolean;
+  isPrevInProgress: boolean;
+  isComparable: boolean;
+  checkData: boolean;
+  checkDataReasons: string[];
+  prevCheckData: boolean;
+  prevCheckDataReasons: string[];
 }
 
 export interface EventTopPublisher {
@@ -629,6 +676,26 @@ export function buildEventRegionComparison(params: {
     roas: number | null;
     exactDataRegions: number;
     monthFallbackRegions: number;
+    isInProgress: boolean;
+    comparableRegionsCount: number;
+    missingPrevYearRegionsCount: number;
+    missingPrevYearRegionNames: string[];
+    likeForLikeUsdRevenue: number;
+    likeForLikePrevUsdRevenue: number;
+    likeForLikeSalesPct: number | null;
+    likeForLikeOrders: number;
+    likeForLikePrevOrders: number;
+    likeForLikeOrdersPct: number | null;
+    likeForLikeClicks: number;
+    likeForLikePrevClicks: number;
+    likeForLikeClicksPct: number | null;
+    likeForLikeCommission: number;
+    likeForLikePrevCommission: number;
+    likeForLikeCommissionPct: number | null;
+    dataWarningRegionsCount: number;
+    dataWarningRegionNames: string[];
+    ordersCheckData: boolean;
+    commissionCheckData: boolean;
   };
 } {
   const {
@@ -781,8 +848,33 @@ export function buildEventRegionComparison(params: {
     const aovUsd = orders > 0 ? usdRevenue / orders : 0;
     const epcUsd = clicks > 0 ? usdRevenue / clicks : 0;
     const roas = usdCommission > 0 ? usdRevenue / usdCommission : null;
+
+    const isMonthBasisRow = scope === 'month' || curSource === 'month_fallback';
+    const isPrevMonthBasisRow = scope === 'month' || prevSource === 'month_fallback';
+    const isCurrentInProgress =
+      isMonthBasisRow && isMonthInProgress(eventDate.slice(0, 7));
+    const isPrevInProgress =
+      isPrevMonthBasisRow && isMonthInProgress(prevFallbackMonthKey);
+    const isComparable =
+      curSource !== 'no_data' &&
+      prevSource !== 'no_data' &&
+      isCurrentInProgress === isPrevInProgress;
+
+    const checkDataReasons = getDataCheckReasons({
+      usdRevenue,
+      usdCommission,
+      clicks,
+      orders,
+    });
+    const prevCheckDataReasons = getDataCheckReasons({
+      usdRevenue: prevUsdRevenue,
+      usdCommission: prevUsdCommission,
+      clicks: prevClicks,
+      orders: prevOrders,
+    });
+
     const yoyPct =
-      prevUsdRevenue > 0 && curSource !== 'no_data'
+      isComparable && prevUsdRevenue > 0
         ? ((usdRevenue - prevUsdRevenue) / prevUsdRevenue) * 100
         : null;
 
@@ -815,6 +907,13 @@ export function buildEventRegionComparison(params: {
       prevOrders,
       prevClicks,
       dailyRowsCount,
+      isCurrentInProgress,
+      isPrevInProgress,
+      isComparable,
+      checkData: checkDataReasons.length > 0,
+      checkDataReasons,
+      prevCheckData: prevCheckDataReasons.length > 0,
+      prevCheckDataReasons,
     });
   }
 
@@ -1023,6 +1122,35 @@ export function buildEventRegionComparison(params: {
       (b.prev?.usdRevenue ?? 0) - (a.prev?.usdRevenue ?? 0)
   );
 
+  const comparableRegions = regions.filter((r) => r.isComparable);
+  const missingPrevRegions = regions.filter(
+    (r) => r.dataSource !== 'no_data' && r.prevDataSource === 'no_data'
+  );
+  const warningRegions = regions.filter((r) => r.checkData);
+  const isInProgress =
+    regions.some((r) => r.isCurrentInProgress && r.dataSource !== 'no_data') ||
+    (regions.length > 0 && regions.every((r) => r.isCurrentInProgress));
+
+  const lflCurRev = comparableRegions.reduce((s, r) => s + r.usdRevenue, 0);
+  const lflPrevRev = comparableRegions.reduce((s, r) => s + r.prevUsdRevenue, 0);
+  const lflCurOrders = comparableRegions.reduce((s, r) => s + r.orders, 0);
+  const lflPrevOrders = comparableRegions.reduce((s, r) => s + r.prevOrders, 0);
+  const lflCurClicks = comparableRegions.reduce((s, r) => s + r.clicks, 0);
+  const lflPrevClicks = comparableRegions.reduce((s, r) => s + r.prevClicks, 0);
+  const lflCurComm = comparableRegions.reduce((s, r) => s + r.usdCommission, 0);
+  const lflPrevComm = comparableRegions.reduce((s, r) => s + r.prevUsdCommission, 0);
+
+  const lflPct = (cur: number, prev: number): number | null =>
+    comparableRegions.length > 0 && prev > 0 ? ((cur - prev) / prev) * 100 : null;
+
+  const ordersCheckData = regions.some(
+    (r) =>
+      r.checkDataReasons.some((reason) => reason.includes('Conversion rate') || reason.includes('0 clicks'))
+  );
+  const commissionCheckData = regions.some(
+    (r) => r.checkDataReasons.some((reason) => reason.includes('Commission higher'))
+  );
+
   return {
     regions,
     topPublishers,
@@ -1031,10 +1159,7 @@ export function buildEventRegionComparison(params: {
     totals: {
       usdRevenue: totalUsd,
       prevUsdRevenue: prevTotalUsd,
-      yoyPct:
-        prevTotalUsd > 0 && totalUsd > 0
-          ? ((totalUsd - prevTotalUsd) / prevTotalUsd) * 100
-          : null,
+      yoyPct: lflPct(lflCurRev, lflPrevRev),
       usdCommission: totalComm,
       prevUsdCommission: prevTotalCommission,
       prevClicks: prevTotalClicks,
@@ -1051,6 +1176,26 @@ export function buildEventRegionComparison(params: {
       monthFallbackRegions: regions.filter(
         (r) => r.dataSource === 'month_fallback'
       ).length,
+      isInProgress,
+      comparableRegionsCount: comparableRegions.length,
+      missingPrevYearRegionsCount: missingPrevRegions.length,
+      missingPrevYearRegionNames: missingPrevRegions.map((r) => r.region),
+      likeForLikeUsdRevenue: lflCurRev,
+      likeForLikePrevUsdRevenue: lflPrevRev,
+      likeForLikeSalesPct: lflPct(lflCurRev, lflPrevRev),
+      likeForLikeOrders: lflCurOrders,
+      likeForLikePrevOrders: lflPrevOrders,
+      likeForLikeOrdersPct: lflPct(lflCurOrders, lflPrevOrders),
+      likeForLikeClicks: lflCurClicks,
+      likeForLikePrevClicks: lflPrevClicks,
+      likeForLikeClicksPct: lflPct(lflCurClicks, lflPrevClicks),
+      likeForLikeCommission: lflCurComm,
+      likeForLikePrevCommission: lflPrevComm,
+      likeForLikeCommissionPct: lflPct(lflCurComm, lflPrevComm),
+      dataWarningRegionsCount: warningRegions.length,
+      dataWarningRegionNames: warningRegions.map((r) => r.region),
+      ordersCheckData,
+      commissionCheckData,
     },
   };
 }

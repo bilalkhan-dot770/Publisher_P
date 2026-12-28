@@ -169,8 +169,27 @@ export function parseNumber(raw: unknown): number {
     str = str.slice(1);
   }
 
-  const cleaned = str.replace(/[^0-9.]/g, '');
+  let cleaned = str.replace(/[^0-9.,]/g, '');
   if (!cleaned) return 0;
+  const lastComma = cleaned.lastIndexOf(',');
+  const lastDot = cleaned.lastIndexOf('.');
+  if (lastComma !== -1 && lastDot !== -1) {
+    if (lastComma > lastDot) {
+      // European format e.g. 1.234,56
+      cleaned = cleaned.replace(/\./g, '').replace(',', '.');
+    } else {
+      // US format e.g. 1,234.56
+      cleaned = cleaned.replace(/,/g, '');
+    }
+  } else if (lastComma !== -1) {
+    // Only comma present: treat as decimal if exactly 1-2 trailing digits (e.g. 12,50), else thousands separator (e.g. 1,234)
+    const parts = cleaned.split(',');
+    if (parts.length === 2 && parts[1].length <= 2) {
+      cleaned = `${parts[0]}.${parts[1]}`;
+    } else {
+      cleaned = cleaned.replace(/,/g, '');
+    }
+  }
   const val = parseFloat(cleaned);
   if (!Number.isFinite(val)) return 0;
   return negative ? -val : val;
@@ -429,9 +448,13 @@ function findColumnIndex(
   excludeIndices: Set<number> = new Set()
 ): number {
   const norm = headers.map((h) => normalizeHeader(h));
+  const rawLower = headers.map((h) => String(h ?? '').toLowerCase());
   const isExcluded = (h: string, idx: number) => {
     if (excludeIndices.has(idx)) return true;
-    return excludeTerms.some((term) => h.includes(term));
+    const raw = rawLower[idx] || '';
+    return excludeTerms.some((term) =>
+      term === '%' ? raw.includes('%') : h.includes(term)
+    );
   };
 
   for (const alias of exactAliases) {
@@ -457,7 +480,7 @@ function resolveSalesMetricsColumns(
 } {
   const used = new Set<number>();
 
-  // 1. Commission column (prefer publisher commission over total/cj fee)
+  // 1. Commission column (prefer publisher commission over total/cj fee; Impact uses "Action Cost")
   const colComm = findColumnIndex(
     headers,
     [
@@ -470,7 +493,7 @@ function resolveSalesMetricsColumns(
       'payout',
     ],
     ['pub commission', 'publisher commission', 'commission', 'action cost', 'payout'],
-    ['rate', 'share', 'change', 'pct', 'percent'],
+    ['%', 'rate', 'share', 'change', 'pct', 'percent', 'epa', 'epc', 'cpc', 'aov', 'roas', 'roi', 'ratio'],
     used
   );
   if (colComm !== -1) used.add(colComm);
@@ -491,6 +514,8 @@ function resolveSalesMetricsColumns(
       'sales amt',
       'total sales value',
       'sales value',
+      'total sale value',
+      'sale value',
       'total value',
       'confirmed value',
       'pending value',
@@ -498,10 +523,13 @@ function resolveSalesMetricsColumns(
       'total sales eur',
       'total sales pln',
       'total sales gbp',
+      'total sales cad',
       'total sales ron',
       'sales usd',
       'sales eur',
       'sales pln',
+      'sales gbp',
+      'sales cad',
       'sales ron',
       'gross sales',
       'net sales',
@@ -523,12 +551,37 @@ function resolveSalesMetricsColumns(
       'sales usd',
       'sales eur',
       'sales pln',
+      'sales gbp',
+      'sales cad',
       'sales ron',
       'order amount',
       'order value',
       'gmv',
     ],
-    ['new', 'old', 'share', 'change', 'roas', 'roi', 'commission', 'payout'],
+    [
+      '%',
+      'pct',
+      'percent',
+      'new',
+      'old',
+      'share',
+      'change',
+      'roas',
+      'roi',
+      'ratio',
+      'commission',
+      'payout',
+      'cost',
+      'fee',
+      'click',
+      'cpc',
+      'epc',
+      'aov',
+      'id',
+      'date',
+      'status',
+      'tracker',
+    ],
     used
   );
   if (colRev !== -1) used.add(colRev);
@@ -553,7 +606,37 @@ function resolveSalesMetricsColumns(
       'qty',
     ],
     ['transaction', 'action', 'order', 'conversion', 'no of sales'],
-    ['cost', 'rate', 'amount', 'value', 'aov', 'average'],
+    [
+      '%',
+      'pct',
+      'percent',
+      'cost',
+      'rate',
+      'amount',
+      'value',
+      'aov',
+      'average',
+      'earning',
+      'revenue',
+      'commission',
+      'payout',
+      'fee',
+      'id',
+      'date',
+      'time',
+      'status',
+      'type',
+      'tracker',
+      'name',
+      'click',
+      'share',
+      'change',
+      'epc',
+      'epa',
+      'roas',
+      'roi',
+      'ratio',
+    ],
     used
   );
   if (colTx !== -1) used.add(colTx);
@@ -563,14 +646,14 @@ function resolveSalesMetricsColumns(
     headers,
     ['total sales'],
     [],
-    ['new', 'old', 'with sales', 'commission', 'count', 'share', 'change'],
+    ['%', 'pct', 'percent', 'new', 'old', 'with sales', 'commission', 'count', 'share', 'change'],
     used
   );
   const colBareSales = findColumnIndex(
     headers,
     ['sales'],
     [],
-    ['new', 'old', 'with sales', 'commission', 'count', 'share', 'change', 'amount', 'value'],
+    ['%', 'pct', 'percent', 'new', 'old', 'with sales', 'commission', 'count', 'share', 'change', 'amount', 'value'],
     used
   );
 
@@ -597,7 +680,7 @@ function resolveSalesMetricsColumns(
               headers,
               [],
               ['total sales', 'sales'],
-              ['new', 'old', 'with sales', 'commission', 'count', 'share', 'change', 'amount', 'value'],
+              ['%', 'pct', 'percent', 'new', 'old', 'with sales', 'commission', 'count', 'share', 'change', 'amount', 'value', 'click', 'id', 'date', 'status'],
               used
             );
 
@@ -639,7 +722,7 @@ function resolveSalesMetricsColumns(
     headers,
     ['total clicks', 'clicks', 'click'],
     ['clicks', 'click'],
-    ['raw', 'cost', 'cpc', 'rate', 'ctr', 'conversion'],
+    ['%', 'pct', 'percent', 'share', 'change', 'raw', 'cost', 'cpc', 'epc', 'rate', 'ctr', 'conversion', 'id', 'date', 'status'],
     used
   );
   if (colClicks === -1) {
@@ -647,7 +730,7 @@ function resolveSalesMetricsColumns(
       headers,
       ['raw clicks'],
       ['raw click'],
-      ['cost', 'cpc'],
+      ['%', 'pct', 'percent', 'cost', 'cpc', 'epc', 'id', 'date', 'status'],
       used
     );
   }
