@@ -21,6 +21,7 @@ import {
   PublisherInsight,
 } from '../types/affiliate';
 import { formatCurrency, formatInt } from '../utils/analyzer';
+import { compareNullableNumber, compareNullableString } from '../utils/dateFormat';
 import { DEFAULT_FX_RATES, getRateToUsd } from './UsdSummaryView';
 
 interface RevenueViewProps {
@@ -939,7 +940,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
     return [...filtered].sort((a, b) => {
       let diff = 0;
       if (sheetSortField === 'name') {
-        return a.sheetName.localeCompare(b.sheetName) * mult;
+        return compareNullableString(a.sheetName, b.sheetName, sheetSortDir);
       } else if (sheetSortField === 'compareUsd') {
         diff = a.compareUsd - b.compareUsd;
       } else if (sheetSortField === 'selectedUsd') {
@@ -947,7 +948,9 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
       } else if (sheetSortField === 'deltaUsd') {
         diff = a.deltaUsd - b.deltaUsd;
       } else if (sheetSortField === 'changePct') {
-        diff = (a.changePct ?? -99999) - (b.changePct ?? -99999);
+        const cmp = compareNullableNumber(a.changePct, b.changePct, sheetSortDir);
+        if (cmp !== 0) return cmp;
+        return b.selectedUsd - a.selectedUsd;
       } else if (sheetSortField === 'pubsDown') {
         diff = a.pubsDecreased - b.pubsDecreased;
       }
@@ -968,7 +971,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
     return [...filtered].sort((a, b) => {
       let diff = 0;
       if (regionSortField === 'name') {
-        return a.region.localeCompare(b.region) * mult;
+        return compareNullableString(a.region, b.region, regionSortDir);
       } else if (regionSortField === 'compareUsd') {
         diff = a.compareUsd - b.compareUsd;
       } else if (regionSortField === 'selectedUsd') {
@@ -976,7 +979,9 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
       } else if (regionSortField === 'deltaUsd') {
         diff = a.deltaUsd - b.deltaUsd;
       } else if (regionSortField === 'changePct') {
-        diff = (a.changePct ?? -99999) - (b.changePct ?? -99999);
+        const cmp = compareNullableNumber(a.changePct, b.changePct, regionSortDir);
+        if (cmp !== 0) return cmp;
+        return b.selectedUsd - a.selectedUsd;
       } else if (regionSortField === 'pubsDown') {
         diff = a.pubsDecreased - b.pubsDecreased;
       }
@@ -1079,7 +1084,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
     return [...filtered].sort((a, b) => {
       let diff = 0;
       if (pubSortField === 'name') {
-        return a.publisherName.localeCompare(b.publisherName) * mult;
+        return compareNullableString(a.publisherName, b.publisherName, pubSortDir);
       } else if (pubSortField === 'compareUsd') {
         diff = a.compareUsd - b.compareUsd;
       } else if (pubSortField === 'selectedUsd') {
@@ -1087,12 +1092,12 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
       } else if (pubSortField === 'deltaUsd') {
         diff = a.deltaUsd - b.deltaUsd;
       } else if (pubSortField === 'changePct') {
-        diff = (a.changePct ?? -99999) - (b.changePct ?? -99999);
+        const cmp = compareNullableNumber(a.changePct, b.changePct, pubSortDir);
+        if (cmp !== 0) return cmp;
+        return Math.abs(b.deltaUsd) - Math.abs(a.deltaUsd);
       } else if (pubSortField === 'mediaType') {
-        const ta = (a.mediaType || '').trim() || 'Unspecified';
-        const tb = (b.mediaType || '').trim() || 'Unspecified';
-        const cmp = ta.localeCompare(tb);
-        if (cmp !== 0) return cmp * mult;
+        const cmp = compareNullableString(a.mediaType, b.mediaType, pubSortDir);
+        if (cmp !== 0) return cmp;
         diff = a.deltaUsd - b.deltaUsd;
       }
       if (diff !== 0) return diff * mult;

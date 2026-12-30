@@ -34,6 +34,13 @@ import {
   MonthlyNewPublishersGroup,
   NewJoinedPublisher,
 } from '../utils/newPublishers';
+import {
+  compareNullableNumber,
+  compareNullableString,
+  formatDisplayDate,
+  parseDateToTimestamp,
+  parseMonthToKey,
+} from '../utils/dateFormat';
 
 interface ActionQueueViewProps {
   insights: PublisherInsight[];
@@ -63,21 +70,28 @@ interface ActionQueueViewProps {
 }
 
 type SortField =
+  | 'publisherName'
   | 'latestRevenue'
   | 'prevRevenue'
   | 'momChangePct'
   | 'latestClicks'
   | 'totalRevenue'
   | 'avgPriorRevenue'
-  | 'joiningMonthKey';
+  | 'joiningMonthKey'
+  | 'mediaType';
 
 type JoinedSortField =
+  | 'publisherName'
+  | 'networkRegion'
   | 'joinDate'
+  | 'joiningMonthKey'
   | 'joiningMonthRevenue'
   | 'totalRevenue'
   | 'totalClicks';
 
 type ConsistentSortField =
+  | 'publisherName'
+  | 'networkRegion'
   | 'activeMonths'
   | 'consistencyPct'
   | 'currentStreak'
@@ -85,87 +99,6 @@ type ConsistentSortField =
   | 'latestUsd'
   | 'totalUsd'
   | 'mediaType';
-
-const MONTH_NAME_MAP: Record<string, number> = {
-  jan: 0,
-  january: 0,
-  feb: 1,
-  february: 1,
-  mar: 2,
-  march: 2,
-  apr: 3,
-  april: 3,
-  may: 4,
-  jun: 5,
-  june: 5,
-  jul: 6,
-  july: 6,
-  aug: 7,
-  august: 7,
-  sep: 8,
-  sept: 8,
-  september: 8,
-  oct: 9,
-  october: 9,
-  nov: 10,
-  november: 10,
-  dec: 11,
-  december: 11,
-};
-
-function getJoinDateTimestamp(
-  joinDate?: string,
-  joiningMonthKey?: string
-): number {
-  const raw = (joinDate || '').trim();
-  if (raw) {
-    // YYYY-MM-DD or YYYY/MM/DD
-    const isoMatch = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
-    if (isoMatch) {
-      return Date.UTC(
-        Number(isoMatch[1]),
-        Number(isoMatch[2]) - 1,
-        Number(isoMatch[3])
-      );
-    }
-    // DD-MMM-YYYY or DD MMM YYYY (e.g. 06-Nov-2026)
-    const dmyText = raw.match(/^(\d{1,2})[\s/-]+([A-Za-z]+)[\s,/-]+(\d{4})$/);
-    if (dmyText) {
-      const mIdx = MONTH_NAME_MAP[dmyText[2].toLowerCase()];
-      if (mIdx !== undefined) {
-        return Date.UTC(Number(dmyText[3]), mIdx, Number(dmyText[1]));
-      }
-    }
-    // MMM DD, YYYY (e.g. Nov 06, 2026)
-    const mdyText = raw.match(/^([A-Za-z]+)[\s-]+(\d{1,2})[\s,/-]+(\d{4})$/);
-    if (mdyText) {
-      const mIdx = MONTH_NAME_MAP[mdyText[1].toLowerCase()];
-      if (mIdx !== undefined) {
-        return Date.UTC(Number(mdyText[3]), mIdx, Number(mdyText[2]));
-      }
-    }
-    // MMM YYYY (e.g. Nov 2026)
-    const myText = raw.match(/^([A-Za-z]+)[\s-]+(\d{4})$/);
-    if (myText) {
-      const mIdx = MONTH_NAME_MAP[myText[1].toLowerCase()];
-      if (mIdx !== undefined) {
-        return Date.UTC(Number(myText[2]), mIdx, 1);
-      }
-    }
-    const parsed = Date.parse(raw);
-    if (!Number.isNaN(parsed)) {
-      return parsed;
-    }
-  }
-
-  if (joiningMonthKey) {
-    const km = joiningMonthKey.match(/^(\d{4})-(\d{2})$/);
-    if (km) {
-      return Date.UTC(Number(km[1]), Number(km[2]) - 1, 1);
-    }
-  }
-  return 0;
-}
 
 export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
   insights,
@@ -317,7 +250,21 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       const rateB = getRateToUsd(b.currency, fxRates);
 
       let diff = 0;
-      if (consistentSortField === 'activeMonths') {
+      if (consistentSortField === 'publisherName') {
+        return compareNullableString(
+          a.publisherName,
+          b.publisherName,
+          consistentSortDir
+        );
+      } else if (consistentSortField === 'networkRegion') {
+        const cmp = compareNullableString(
+          `${a.network} ${a.region}`,
+          `${b.network} ${b.region}`,
+          consistentSortDir
+        );
+        if (cmp !== 0) return cmp;
+        diff = ca.activeSalesMonths - cb.activeSalesMonths;
+      } else if (consistentSortField === 'activeMonths') {
         diff = ca.activeSalesMonths - cb.activeSalesMonths;
         if (diff === 0) diff = ca.consistencyPct - cb.consistencyPct;
         if (diff === 0) diff = a.totalRevenue * rateA - b.totalRevenue * rateB;
@@ -338,14 +285,16 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       } else if (consistentSortField === 'totalUsd') {
         diff = a.totalRevenue * rateA - b.totalRevenue * rateB;
       } else if (consistentSortField === 'mediaType') {
-        const ta = (a.mediaType || '').trim() || 'Unspecified';
-        const tb = (b.mediaType || '').trim() || 'Unspecified';
-        const cmp = ta.localeCompare(tb);
-        if (cmp !== 0) return cmp * mult;
+        const cmp = compareNullableString(
+          a.mediaType,
+          b.mediaType,
+          consistentSortDir
+        );
+        if (cmp !== 0) return cmp;
         diff = ca.activeSalesMonths - cb.activeSalesMonths;
       }
       if (diff !== 0) return diff * mult;
-      return a.publisherName.localeCompare(b.publisherName);
+      return compareNullableString(a.publisherName, b.publisherName, 'asc');
     });
   }, [
     consistentBaseFiltered,
@@ -381,7 +330,9 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       setConsistentSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
     } else {
       setConsistentSortField(field);
-      setConsistentSortDir('desc');
+      setConsistentSortDir(
+        field === 'publisherName' || field === 'networkRegion' ? 'asc' : 'desc'
+      );
     }
   };
 
@@ -520,10 +471,22 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
   }, [selectedJoinRegion, regionBreakdownStats]);
 
   const toggleJoinedSort = (field: JoinedSortField) => {
+    setJoinedVisibleCount(200);
     if (joinedSortField !== field) {
       setJoinedSortField(field);
+      setJoinedSortDir(
+        field === 'publisherName' || field === 'networkRegion' ? 'asc' : 'desc'
+      );
+    } else if (
+      (field === 'publisherName' || field === 'networkRegion') &&
+      joinedSortDir === 'asc'
+    ) {
       setJoinedSortDir('desc');
-    } else if (joinedSortDir === 'desc') {
+    } else if (
+      field !== 'publisherName' &&
+      field !== 'networkRegion' &&
+      joinedSortDir === 'desc'
+    ) {
       setJoinedSortDir('asc');
     } else {
       setJoinedSortField(null);
@@ -562,27 +525,48 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
       return list;
     }
 
-    const mult = joinedSortDir === 'desc' ? -1 : 1;
     return [...list].sort((a, b) => {
-      let va = 0;
-      let vb = 0;
-      if (joinedSortField === 'joinDate') {
-        va = getJoinDateTimestamp(a.joinDate, a.joiningMonthKey);
-        vb = getJoinDateTimestamp(b.joinDate, b.joiningMonthKey);
+      let cmp = 0;
+      if (joinedSortField === 'publisherName') {
+        cmp = compareNullableString(a.publisherName, b.publisherName, joinedSortDir);
+      } else if (joinedSortField === 'networkRegion') {
+        cmp = compareNullableString(
+          `${a.network} ${a.region}`,
+          `${b.network} ${b.region}`,
+          joinedSortDir
+        );
+      } else if (joinedSortField === 'joinDate') {
+        cmp = compareNullableNumber(
+          parseDateToTimestamp(a.joinDate, a.joiningMonthKey),
+          parseDateToTimestamp(b.joinDate, b.joiningMonthKey),
+          joinedSortDir
+        );
+      } else if (joinedSortField === 'joiningMonthKey') {
+        cmp = compareNullableString(
+          a.joiningMonthKey || parseMonthToKey(a.joinDate || a.joiningMonthLabel),
+          b.joiningMonthKey || parseMonthToKey(b.joinDate || b.joiningMonthLabel),
+          joinedSortDir
+        );
+        if (cmp === 0) {
+          cmp = compareNullableNumber(
+            parseDateToTimestamp(a.joinDate, a.joiningMonthKey),
+            parseDateToTimestamp(b.joinDate, b.joiningMonthKey),
+            joinedSortDir
+          );
+        }
       } else if (joinedSortField === 'joiningMonthRevenue') {
-        va = a.joiningMonthRevenue;
-        vb = b.joiningMonthRevenue;
+        cmp = compareNullableNumber(
+          a.joiningMonthRevenue,
+          b.joiningMonthRevenue,
+          joinedSortDir
+        );
       } else if (joinedSortField === 'totalRevenue') {
-        va = a.totalRevenue;
-        vb = b.totalRevenue;
+        cmp = compareNullableNumber(a.totalRevenue, b.totalRevenue, joinedSortDir);
       } else if (joinedSortField === 'totalClicks') {
-        va = a.totalClicks;
-        vb = b.totalClicks;
+        cmp = compareNullableNumber(a.totalClicks, b.totalClicks, joinedSortDir);
       }
-      if (va !== vb) {
-        return (va - vb) * mult;
-      }
-      return a.publisherName.localeCompare(b.publisherName);
+      if (cmp !== 0) return cmp;
+      return compareNullableString(a.publisherName, b.publisherName, 'asc');
     });
   }, [
     joinedPublishersData,
@@ -625,19 +609,25 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
         : !userSortedManually && activeSegment === 'high_clicks'
           ? 'latestClicks'
           : sortField;
+    const dir: 'asc' | 'desc' = sortDesc ? 'desc' : 'asc';
 
     return [...list].sort((a, b) => {
-      if (effectiveField === 'joiningMonthKey') {
-        const ka = a.joiningMonthKey || '';
-        const kb = b.joiningMonthKey || '';
-        if (!ka && !kb) return 0;
-        if (!ka) return 1;
-        if (!kb) return -1;
-        return sortDesc ? kb.localeCompare(ka) : ka.localeCompare(kb);
+      let cmp = 0;
+      if (effectiveField === 'publisherName') {
+        cmp = compareNullableString(a.publisherName, b.publisherName, dir);
+      } else if (effectiveField === 'mediaType') {
+        cmp = compareNullableString(a.mediaType, b.mediaType, dir);
+      } else if (effectiveField === 'joiningMonthKey') {
+        cmp = compareNullableString(
+          a.joiningMonthKey || parseMonthToKey(a.joinDate || a.joiningMonth),
+          b.joiningMonthKey || parseMonthToKey(b.joinDate || b.joiningMonth),
+          dir
+        );
+      } else {
+        cmp = compareNullableNumber(a[effectiveField], b[effectiveField], dir);
       }
-      const va = a[effectiveField] ?? -999999;
-      const vb = b[effectiveField] ?? -999999;
-      return sortDesc ? Number(vb) - Number(va) : Number(va) - Number(vb);
+      if (cmp !== 0) return cmp;
+      return compareNullableString(a.publisherName, b.publisherName, 'asc');
     });
   }, [
     insights,
@@ -668,14 +658,32 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
     };
   }, [filtered]);
 
+  const effectiveMainSortField: SortField =
+    !userSortedManually && activeSegment === 'dropped'
+      ? 'avgPriorRevenue'
+      : !userSortedManually && activeSegment === 'high_clicks'
+        ? 'latestClicks'
+        : sortField;
+
   const toggleSort = (field: SortField) => {
     setUserSortedManually(true);
-    if (sortField === field) {
+    if (effectiveMainSortField === field) {
       setSortDesc(!sortDesc);
     } else {
       setSortField(field);
-      setSortDesc(true);
+      setSortDesc(field !== 'publisherName' && field !== 'mediaType');
     }
+  };
+
+  const renderSortIcon = (field: SortField) => {
+    if (effectiveMainSortField !== field) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-400" />;
+    }
+    return sortDesc ? (
+      <ArrowDown className="w-3 h-3 text-blue-700" />
+    ) : (
+      <ArrowUp className="w-3 h-3 text-blue-700" />
+    );
   };
 
   const handleExportCsv = () => {
@@ -1155,6 +1163,22 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                 <span className="text-xs font-mono tabular-nums text-slate-700 font-medium">
                   {formatInt(filteredJoined.length)} publisher(s) shown
                 </span>
+                {(effectiveJoinMonth !== 'all' ||
+                  effectiveJoinRegion !== 'all' ||
+                  joinedSortField !== null) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedJoinMonth('all');
+                      setSelectedJoinRegion('all');
+                      setJoinedSortField(null);
+                      setJoinedVisibleCount(200);
+                    }}
+                    className="h-8 px-2.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Reset
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1317,10 +1341,65 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                    <th className="py-2.5 px-4">Publisher Name</th>
-                    <th className="py-2.5 px-3">Publisher ID</th>
-                    <th className="py-2.5 px-3">Network &amp; Region</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">
+                    <th
+                      className="py-2.5 px-4 whitespace-nowrap"
+                      aria-sort={
+                        joinedSortField === 'publisherName'
+                          ? joinedSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleJoinedSort('publisherName')}
+                        title="Sort by publisher name (A → Z / Z → A)"
+                        className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                          joinedSortField === 'publisherName'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Publisher Name
+                        {renderJoinedSortIcon('publisherName')}
+                      </button>
+                    </th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">Publisher ID</th>
+                    <th
+                      className="py-2.5 px-3 whitespace-nowrap"
+                      aria-sort={
+                        joinedSortField === 'networkRegion'
+                          ? joinedSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleJoinedSort('networkRegion')}
+                        title="Sort by network and region"
+                        className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                          joinedSortField === 'networkRegion'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Network &amp; Region
+                        {renderJoinedSortIcon('networkRegion')}
+                      </button>
+                    </th>
+                    <th
+                      className="py-2.5 px-3 whitespace-nowrap"
+                      aria-sort={
+                        joinedSortField === 'joinDate'
+                          ? joinedSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
                       <button
                         type="button"
                         onClick={() => toggleJoinedSort('joinDate')}
@@ -1333,10 +1412,40 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                         {renderJoinedSortIcon('joinDate')}
                       </button>
                     </th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">
-                      Joining Month
+                    <th
+                      className="py-2.5 px-3 whitespace-nowrap"
+                      aria-sort={
+                        joinedSortField === 'joiningMonthKey'
+                          ? joinedSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleJoinedSort('joiningMonthKey')}
+                        title="Click to cycle: Latest Month → Earliest Month → Default"
+                        className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                          joinedSortField === 'joiningMonthKey'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Joining Month
+                        {renderJoinedSortIcon('joiningMonthKey')}
+                      </button>
                     </th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                    <th
+                      className="py-2.5 px-3 text-right whitespace-nowrap"
+                      aria-sort={
+                        joinedSortField === 'joiningMonthRevenue'
+                          ? joinedSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
                       <button
                         type="button"
                         onClick={() => toggleJoinedSort('joiningMonthRevenue')}
@@ -1351,7 +1460,16 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                         {renderJoinedSortIcon('joiningMonthRevenue')}
                       </button>
                     </th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                    <th
+                      className="py-2.5 px-3 text-right whitespace-nowrap"
+                      aria-sort={
+                        joinedSortField === 'totalRevenue'
+                          ? joinedSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
                       <button
                         type="button"
                         onClick={() => toggleJoinedSort('totalRevenue')}
@@ -1366,7 +1484,16 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                         {renderJoinedSortIcon('totalRevenue')}
                       </button>
                     </th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                    <th
+                      className="py-2.5 px-3 text-right whitespace-nowrap"
+                      aria-sort={
+                        joinedSortField === 'totalClicks'
+                          ? joinedSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
                       <button
                         type="button"
                         onClick={() => toggleJoinedSort('totalClicks')}
@@ -1438,8 +1565,11 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                             {pub.network} {pub.region}
                           </td>
 
-                          <td className="py-2.5 px-3 font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                            {pub.joinDate || pub.joiningMonthLabel}
+                          <td
+                            className="py-2.5 px-3 font-mono tabular-nums text-slate-700 whitespace-nowrap"
+                            title={pub.joinDate || pub.joiningMonthLabel}
+                          >
+                            {formatDisplayDate(pub.joinDate, pub.joiningMonthLabel)}
                           </td>
 
                           <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
@@ -1788,14 +1918,65 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                    <th className="py-2.5 px-4">Publisher</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">
-                      Network &amp; Region
+                    <th
+                      className="py-2.5 px-4 whitespace-nowrap"
+                      aria-sort={
+                        consistentSortField === 'publisherName'
+                          ? consistentSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleConsistentSort('publisherName')}
+                        className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer ${
+                          consistentSortField === 'publisherName'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Publisher
+                        {renderConsistentSortIcon('publisherName')}
+                      </button>
+                    </th>
+                    <th
+                      className="py-2.5 px-3 whitespace-nowrap"
+                      aria-sort={
+                        consistentSortField === 'networkRegion'
+                          ? consistentSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
+                      <button
+                        type="button"
+                        onClick={() => toggleConsistentSort('networkRegion')}
+                        className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer ${
+                          consistentSortField === 'networkRegion'
+                            ? 'text-blue-700'
+                            : ''
+                        }`}
+                      >
+                        Network &amp; Region
+                        {renderConsistentSortIcon('networkRegion')}
+                      </button>
                     </th>
                     <th className="py-2.5 px-3 whitespace-nowrap">
                       History (Up to 24 Mo)
                     </th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                    <th
+                      className="py-2.5 px-3 text-right whitespace-nowrap"
+                      aria-sort={
+                        consistentSortField === 'activeMonths'
+                          ? consistentSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
                       <button
                         type="button"
                         onClick={() => toggleConsistentSort('activeMonths')}
@@ -1809,7 +1990,16 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                         {renderConsistentSortIcon('activeMonths')}
                       </button>
                     </th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                    <th
+                      className="py-2.5 px-3 text-right whitespace-nowrap"
+                      aria-sort={
+                        consistentSortField === 'currentStreak'
+                          ? consistentSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
                       <button
                         type="button"
                         onClick={() => toggleConsistentSort('currentStreak')}
@@ -1823,7 +2013,16 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                         {renderConsistentSortIcon('currentStreak')}
                       </button>
                     </th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                    <th
+                      className="py-2.5 px-3 text-right whitespace-nowrap"
+                      aria-sort={
+                        consistentSortField === 'avgMonthlyUsd'
+                          ? consistentSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
                       <button
                         type="button"
                         onClick={() => toggleConsistentSort('avgMonthlyUsd')}
@@ -1837,7 +2036,16 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                         {renderConsistentSortIcon('avgMonthlyUsd')}
                       </button>
                     </th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                    <th
+                      className="py-2.5 px-3 text-right whitespace-nowrap"
+                      aria-sort={
+                        consistentSortField === 'latestUsd'
+                          ? consistentSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
                       <button
                         type="button"
                         onClick={() => toggleConsistentSort('latestUsd')}
@@ -1851,7 +2059,16 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                         {renderConsistentSortIcon('latestUsd')}
                       </button>
                     </th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                    <th
+                      className="py-2.5 px-3 text-right whitespace-nowrap"
+                      aria-sort={
+                        consistentSortField === 'totalUsd'
+                          ? consistentSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
                       <button
                         type="button"
                         onClick={() => toggleConsistentSort('totalUsd')}
@@ -1865,7 +2082,16 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                         {renderConsistentSortIcon('totalUsd')}
                       </button>
                     </th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">
+                    <th
+                      className="py-2.5 px-3 whitespace-nowrap"
+                      aria-sort={
+                        consistentSortField === 'mediaType'
+                          ? consistentSortDir === 'asc'
+                            ? 'ascending'
+                            : 'descending'
+                          : 'none'
+                      }
+                    >
                       <button
                         type="button"
                         onClick={() => toggleConsistentSort('mediaType')}
@@ -2152,29 +2378,77 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2.5 px-4">Publisher Name</th>
+                  <th
+                    className="py-2.5 px-4 whitespace-nowrap"
+                    aria-sort={
+                      effectiveMainSortField === 'publisherName'
+                        ? sortDesc
+                          ? 'descending'
+                          : 'ascending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('publisherName')}
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                        effectiveMainSortField === 'publisherName'
+                          ? 'text-blue-700'
+                          : ''
+                      }`}
+                    >
+                      Publisher Name
+                      {renderSortIcon('publisherName')}
+                    </button>
+                  </th>
                   <th className="py-2.5 px-3">Publisher ID</th>
                   <th className="py-2.5 px-3">Network &amp; Region</th>
                   <th className="py-2.5 px-3">Trend</th>
-                  <th className="py-2.5 px-3">
+                  <th
+                    className="py-2.5 px-3"
+                    aria-sort={
+                      effectiveMainSortField === 'joiningMonthKey'
+                        ? sortDesc
+                          ? 'descending'
+                          : 'ascending'
+                        : 'none'
+                    }
+                  >
                     <button
                       type="button"
                       onClick={() => toggleSort('joiningMonthKey')}
-                      className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap"
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                        effectiveMainSortField === 'joiningMonthKey'
+                          ? 'text-blue-700'
+                          : ''
+                      }`}
                     >
                       Joining Month
-                      <ArrowUpDown className="w-3 h-3" />
+                      {renderSortIcon('joiningMonthKey')}
                     </button>
                   </th>
-                  <th className="py-2.5 px-3 text-right">
+                  <th
+                    className="py-2.5 px-3 text-right"
+                    aria-sort={
+                      effectiveMainSortField === 'prevRevenue'
+                        ? sortDesc
+                          ? 'descending'
+                          : 'ascending'
+                        : 'none'
+                    }
+                  >
                     <button
                       type="button"
                       onClick={() => toggleSort('prevRevenue')}
-                      className="inline-flex flex-col items-end hover:text-slate-900 cursor-pointer"
+                      className={`inline-flex flex-col items-end hover:text-slate-900 cursor-pointer ${
+                        effectiveMainSortField === 'prevRevenue'
+                          ? 'text-blue-700'
+                          : ''
+                      }`}
                     >
                       <span className="inline-flex items-center gap-1">
                         Prev Month
-                        <ArrowUpDown className="w-3 h-3" />
+                        {renderSortIcon('prevRevenue')}
                       </span>
                       {headerMonths.prev && (
                         <span className="text-[10px] font-normal text-slate-400">
@@ -2183,15 +2457,28 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                       )}
                     </button>
                   </th>
-                  <th className="py-2.5 px-3 text-right">
+                  <th
+                    className="py-2.5 px-3 text-right"
+                    aria-sort={
+                      effectiveMainSortField === 'latestRevenue'
+                        ? sortDesc
+                          ? 'descending'
+                          : 'ascending'
+                        : 'none'
+                    }
+                  >
                     <button
                       type="button"
                       onClick={() => toggleSort('latestRevenue')}
-                      className="inline-flex flex-col items-end hover:text-slate-900 cursor-pointer"
+                      className={`inline-flex flex-col items-end hover:text-slate-900 cursor-pointer ${
+                        effectiveMainSortField === 'latestRevenue'
+                          ? 'text-blue-700'
+                          : ''
+                      }`}
                     >
                       <span className="inline-flex items-center gap-1">
                         Latest Sales
-                        <ArrowUpDown className="w-3 h-3" />
+                        {renderSortIcon('latestRevenue')}
                       </span>
                       {headerMonths.latest && (
                         <span className="text-[10px] font-normal text-slate-400">
@@ -2200,40 +2487,101 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
                       )}
                     </button>
                   </th>
-                  <th className="py-2.5 px-3 text-right">
+                  <th
+                    className="py-2.5 px-3 text-right"
+                    aria-sort={
+                      effectiveMainSortField === 'totalRevenue'
+                        ? sortDesc
+                          ? 'descending'
+                          : 'ascending'
+                        : 'none'
+                    }
+                  >
                     <button
                       type="button"
                       onClick={() => toggleSort('totalRevenue')}
-                      className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer ${
+                        effectiveMainSortField === 'totalRevenue'
+                          ? 'text-blue-700'
+                          : ''
+                      }`}
                     >
                       Total Sales
-                      <ArrowUpDown className="w-3 h-3" />
+                      {renderSortIcon('totalRevenue')}
                     </button>
                   </th>
-                  <th className="py-2.5 px-3 text-right">
+                  <th
+                    className="py-2.5 px-3 text-right"
+                    aria-sort={
+                      effectiveMainSortField === 'momChangePct'
+                        ? sortDesc
+                          ? 'descending'
+                          : 'ascending'
+                        : 'none'
+                    }
+                  >
                     <button
                       type="button"
                       onClick={() => toggleSort('momChangePct')}
                       title="Percentage up (+) or down (-) compared to last month"
-                      className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer ${
+                        effectiveMainSortField === 'momChangePct'
+                          ? 'text-blue-700'
+                          : ''
+                      }`}
                     >
                       vs Last Mo
-                      <ArrowUpDown className="w-3 h-3" />
+                      {renderSortIcon('momChangePct')}
                     </button>
                   </th>
-                  <th className="py-2.5 px-3 text-right">
+                  <th
+                    className="py-2.5 px-3 text-right"
+                    aria-sort={
+                      effectiveMainSortField === 'latestClicks'
+                        ? sortDesc
+                          ? 'descending'
+                          : 'ascending'
+                        : 'none'
+                    }
+                  >
                     <button
                       type="button"
                       onClick={() => toggleSort('latestClicks')}
                       title="Clicks sent, orders made, and buy rate (%)"
-                      className="inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer"
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer ${
+                        effectiveMainSortField === 'latestClicks'
+                          ? 'text-blue-700'
+                          : ''
+                      }`}
                     >
                       Clicks / Orders
-                      <ArrowUpDown className="w-3 h-3" />
+                      {renderSortIcon('latestClicks')}
                     </button>
                   </th>
                   <th className="py-2.5 px-3">Why Flagged</th>
-                  <th className="py-2.5 px-3 whitespace-nowrap">Partner Type</th>
+                  <th
+                    className="py-2.5 px-3 whitespace-nowrap"
+                    aria-sort={
+                      effectiveMainSortField === 'mediaType'
+                        ? sortDesc
+                          ? 'descending'
+                          : 'ascending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('mediaType')}
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                        effectiveMainSortField === 'mediaType'
+                          ? 'text-blue-700'
+                          : ''
+                      }`}
+                    >
+                      Partner Type
+                      {renderSortIcon('mediaType')}
+                    </button>
+                  </th>
                   <th className="py-2.5 px-4 text-right">Action</th>
                 </tr>
               </thead>

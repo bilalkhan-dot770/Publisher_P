@@ -6,6 +6,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  X,
 } from 'lucide-react';
 import { LinkedSheet } from '../types/affiliate';
 
@@ -91,9 +92,17 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
   const networks = Array.from(
     new Set(sheets.map((s) => s.network).filter(Boolean))
   ).sort();
+  const networkFilteredSheets =
+    selectedNetwork === 'all'
+      ? sheets
+      : sheets.filter((s) => s.network === selectedNetwork);
   const regions = Array.from(
-    new Set(sheets.map((s) => s.region).filter(Boolean))
+    new Set(networkFilteredSheets.map((s) => s.region).filter(Boolean))
   ).sort();
+  const trackerFilteredSheets =
+    selectedRegion === 'all'
+      ? networkFilteredSheets
+      : networkFilteredSheets.filter((s) => s.region === selectedRegion);
 
   const googleSheetsCount = sheets.filter(
     (s) => s.sourceType === 'google_sheet'
@@ -178,8 +187,10 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
               onChange={(e) => onChangeSheetId(e.target.value)}
               className="h-9 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 max-w-[210px] truncate focus:outline-none focus:ring-2 focus:ring-blue-600 cursor-pointer"
             >
-              <option value="all">All Trackers ({sheets.length})</option>
-              {sheets.map((s) => (
+              <option value="all">
+                All Trackers ({trackerFilteredSheets.length})
+              </option>
+              {trackerFilteredSheets.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name} ({s.network} {s.region})
                 </option>
@@ -346,8 +357,18 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
                 value={searchQuery}
                 onChange={(e) => onChangeSearch(e.target.value)}
                 placeholder="Search name, ID, or email..."
-                className="h-9 pl-8 pr-3 w-48 sm:w-56 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-600"
+                className="h-9 pl-8 pr-7 w-48 sm:w-56 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-600"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => onChangeSearch('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             {hasActiveFilter && (

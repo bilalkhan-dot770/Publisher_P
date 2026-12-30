@@ -32,6 +32,11 @@ import {
   DEFAULT_BONUS_PROGRAM,
   formatShortMonthKey,
 } from '../utils/bonusProgram';
+import {
+  compareNullableNumber,
+  compareNullableString,
+  parseDateToTimestamp,
+} from '../utils/dateFormat';
 
 interface BonusProgramViewProps {
   sheets: LinkedSheet[];
@@ -118,23 +123,37 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
       : 'All Joined Months';
   }, [cohortScope, latest2RangeLabel, latest1Label, config.earliestJoinMonthKey]);
 
-  // Dynamic dropdown options derived from the current cohort candidates (with accurate counts)
+  // Dynamic cascading dropdown options derived from current cohort & parent selections
   const filterOptions = useMemo(() => {
     const netCounts = new Map<string, number>();
+    for (const c of summary.candidates) {
+      netCounts.set(c.network, (netCounts.get(c.network) || 0) + 1);
+    }
+
+    const networkCandidates =
+      networkFilter === 'all' || netCounts.has(networkFilter)
+        ? networkFilter === 'all'
+          ? summary.candidates
+          : summary.candidates.filter((c) => c.network === networkFilter)
+        : summary.candidates;
+
     const regCounts = new Map<string, number>();
+    for (const c of networkCandidates) {
+      regCounts.set(c.region, (regCounts.get(c.region) || 0) + 1);
+    }
+
+    const regionCandidates =
+      regionFilter === 'all' || regCounts.has(regionFilter)
+        ? regionFilter === 'all'
+          ? networkCandidates
+          : networkCandidates.filter((c) => c.region === regionFilter)
+        : networkCandidates;
+
     const sheetCounts = new Map<
       string,
       { id: string; name: string; network: string; region: string; count: number }
     >();
-    const monthCounts = new Map<
-      string,
-      { monthKey: string; monthLabel: string; count: number }
-    >();
-
-    for (const c of summary.candidates) {
-      netCounts.set(c.network, (netCounts.get(c.network) || 0) + 1);
-      regCounts.set(c.region, (regCounts.get(c.region) || 0) + 1);
-
+    for (const c of regionCandidates) {
       const sh = sheetCounts.get(c.sheetId) || {
         id: c.sheetId,
         name: c.sheetName,
@@ -144,7 +163,20 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
       };
       sh.count += 1;
       sheetCounts.set(c.sheetId, sh);
+    }
 
+    const sheetCandidates =
+      sheetFilter === 'all' || sheetCounts.has(sheetFilter)
+        ? sheetFilter === 'all'
+          ? regionCandidates
+          : regionCandidates.filter((c) => c.sheetId === sheetFilter)
+        : regionCandidates;
+
+    const monthCounts = new Map<
+      string,
+      { monthKey: string; monthLabel: string; count: number }
+    >();
+    for (const c of sheetCandidates) {
       const mo = monthCounts.get(c.joiningMonthKey) || {
         monthKey: c.joiningMonthKey,
         monthLabel: c.joiningMonthLabel,
@@ -168,9 +200,9 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
         b.monthKey.localeCompare(a.monthKey)
       ),
     };
-  }, [summary.candidates]);
+  }, [summary.candidates, networkFilter, regionFilter, sheetFilter]);
 
-  // Auto-fallback invalid dropdown selections when cohort changes
+  // Auto-fallback invalid dropdown selections when cohort or parent filter changes
   const effectiveNetworkFilter = useMemo(
     () =>
       networkFilter === 'all' ||
@@ -325,43 +357,42 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
 
     if (sortBy === 'default') return filtered;
 
-    const dir = sortDir === 'asc' ? 1 : -1;
-
     return [...filtered].sort((a, b) => {
       if (sortBy === 'sales30d') {
-        if (a.sales30dUsd !== b.sales30dUsd) {
-          return (a.sales30dUsd - b.sales30dUsd) * dir;
-        }
-        if (a.sales60dUsd !== b.sales60dUsd) {
-          return (a.sales60dUsd - b.sales60dUsd) * dir;
-        }
-        return a.publisherName.localeCompare(b.publisherName);
+        const c1 = compareNullableNumber(a.sales30dUsd, b.sales30dUsd, sortDir);
+        if (c1 !== 0) return c1;
+        const c2 = compareNullableNumber(a.sales60dUsd, b.sales60dUsd, sortDir);
+        if (c2 !== 0) return c2;
+        return compareNullableString(a.publisherName, b.publisherName, 'asc');
       }
       if (sortBy === 'sales60d') {
-        if (a.sales60dUsd !== b.sales60dUsd) {
-          return (a.sales60dUsd - b.sales60dUsd) * dir;
-        }
-        if (a.sales30dUsd !== b.sales30dUsd) {
-          return (a.sales30dUsd - b.sales30dUsd) * dir;
-        }
-        return a.publisherName.localeCompare(b.publisherName);
+        const c1 = compareNullableNumber(a.sales60dUsd, b.sales60dUsd, sortDir);
+        if (c1 !== 0) return c1;
+        const c2 = compareNullableNumber(a.sales30dUsd, b.sales30dUsd, sortDir);
+        if (c2 !== 0) return c2;
+        return compareNullableString(a.publisherName, b.publisherName, 'asc');
       }
       if (sortBy === 'progress') {
-        if (a.progressToNextPct !== b.progressToNextPct) {
-          return (a.progressToNextPct - b.progressToNextPct) * dir;
-        }
-        if (a.sales60dUsd !== b.sales60dUsd) {
-          return (a.sales60dUsd - b.sales60dUsd) * dir;
-        }
-        return a.publisherName.localeCompare(b.publisherName);
+        const c1 = compareNullableNumber(
+          a.progressToNextPct,
+          b.progressToNextPct,
+          sortDir
+        );
+        if (c1 !== 0) return c1;
+        const c2 = compareNullableNumber(a.sales60dUsd, b.sales60dUsd, sortDir);
+        if (c2 !== 0) return c2;
+        return compareNullableString(a.publisherName, b.publisherName, 'asc');
       }
       if (sortBy === 'joined') {
-        const aDate = a.joinDateIso || `${a.joiningMonthKey}-00`;
-        const bDate = b.joinDateIso || `${b.joiningMonthKey}-00`;
-        const dCmp = aDate.localeCompare(bDate);
-        if (dCmp !== 0) return dCmp * dir;
-        if (b.sales60dUsd !== a.sales60dUsd) return b.sales60dUsd - a.sales60dUsd;
-        return a.publisherName.localeCompare(b.publisherName);
+        const dCmp = compareNullableNumber(
+          parseDateToTimestamp(a.joinDateIso || a.joinDateDisplay, a.joiningMonthKey),
+          parseDateToTimestamp(b.joinDateIso || b.joinDateDisplay, b.joiningMonthKey),
+          sortDir
+        );
+        if (dCmp !== 0) return dCmp;
+        const sCmp = compareNullableNumber(a.sales60dUsd, b.sales60dUsd, 'desc');
+        if (sCmp !== 0) return sCmp;
+        return compareNullableString(a.publisherName, b.publisherName, 'asc');
       }
       return 0;
     });
@@ -1020,6 +1051,9 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
               value={effectiveNetworkFilter}
               onChange={(e) => {
                 setNetworkFilter(e.target.value);
+                setRegionFilter('all');
+                setSheetFilter('all');
+                setCohortFilter('all');
                 setRowLimit(50);
               }}
               className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
@@ -1039,6 +1073,8 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
               value={effectiveRegionFilter}
               onChange={(e) => {
                 setRegionFilter(e.target.value);
+                setSheetFilter('all');
+                setCohortFilter('all');
                 setRowLimit(50);
               }}
               className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer"
@@ -1058,6 +1094,7 @@ export const BonusProgramView: React.FC<BonusProgramViewProps> = ({
               value={effectiveSheetFilter}
               onChange={(e) => {
                 setSheetFilter(e.target.value);
+                setCohortFilter('all');
                 setRowLimit(50);
               }}
               className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium cursor-pointer max-w-[230px]"

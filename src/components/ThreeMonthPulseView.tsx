@@ -17,6 +17,7 @@ import {
   PublisherInsight,
 } from '../types/affiliate';
 import { formatCurrency, formatInt } from '../utils/analyzer';
+import { compareNullableNumber, compareNullableString } from '../utils/dateFormat';
 import {
   buildSafeComposeUrl,
   buildThreeMonthOutreachTemplate,
@@ -271,30 +272,23 @@ export const ThreeMonthPulseView: React.FC<ThreeMonthPulseViewProps> = ({
         ? baseFiltered
         : baseFiltered.filter((r) => r.status === statusFilter);
 
+    const dir: 'asc' | 'desc' = sortDesc ? 'desc' : 'asc';
     return [...list].sort((a, b) => {
       if (sortField === 'name') {
-        const cmp = a.publisherName.localeCompare(b.publisherName);
-        return sortDesc ? -cmp : cmp;
+        return compareNullableString(a.publisherName, b.publisherName, dir);
       }
-      let va = 0;
-      let vb = 0;
+      let cmp = 0;
       if (sortField === 'total3M') {
-        va = a.total3MSales;
-        vb = b.total3MSales;
+        cmp = compareNullableNumber(a.total3MSales, b.total3MSales, dir);
       } else if (sortField === 'latest') {
-        va = a.latestMonthSales;
-        vb = b.latestMonthSales;
+        cmp = compareNullableNumber(a.latestMonthSales, b.latestMonthSales, dir);
       } else if (sortField === 'clicks3M') {
-        va = a.total3MClicks;
-        vb = b.total3MClicks;
+        cmp = compareNullableNumber(a.total3MClicks, b.total3MClicks, dir);
       } else if (sortField === 'trendPct') {
-        va = a.trendPct ?? -999999;
-        vb = b.trendPct ?? -999999;
+        cmp = compareNullableNumber(a.trendPct, b.trendPct, dir);
       }
-      if (va === vb) {
-        return a.publisherName.localeCompare(b.publisherName);
-      }
-      return sortDesc ? vb - va : va - vb;
+      if (cmp !== 0) return cmp;
+      return compareNullableString(a.publisherName, b.publisherName, 'asc');
     });
   }, [baseFiltered, statusFilter, sortField, sortDesc]);
 

@@ -357,7 +357,7 @@ export function parseExactDateIso(raw: unknown): string | null {
   if (!str) return null;
 
   const fmt = (y: number, m: number, d: number): string | null => {
-    if (y < 2015 || y > 2040 || m < 1 || m > 12 || d < 1 || d > 31) {
+    if (y < 2010 || y > 2040 || m < 1 || m > 12 || d < 1 || d > 31) {
       return null;
     }
     const dt = new Date(Date.UTC(y, m - 1, d));
@@ -371,10 +371,15 @@ export function parseExactDateIso(raw: unknown): string | null {
     return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
   };
 
+  const expandYy = (rawYear: string): number => {
+    const n = Number(rawYear);
+    return rawYear.length === 2 ? (n >= 70 ? 1900 + n : 2000 + n) : n;
+  };
+
   // Excel/Google Sheets numeric serial date
   if (/^\d{5}(?:\.\d+)?$/.test(str)) {
     const serial = Math.floor(Number(str));
-    if (serial >= 40000 && serial <= 60000) {
+    if (serial >= 35000 && serial <= 65000) {
       const d = new Date(Date.UTC(1899, 11, 30) + serial * 86400000);
       return fmt(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
     }
@@ -386,30 +391,30 @@ export function parseExactDateIso(raw: unknown): string | null {
     return fmt(Number(iso[1]), Number(iso[2]), Number(iso[3]));
   }
 
-  // DD/MM/YYYY or MM/DD/YYYY (with 4-digit year)
-  const slash = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  // DD/MM/YYYY, MM/DD/YYYY, DD/MM/YY, or MM/DD/YY
+  const slash = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2}|\d{4})$/);
   if (slash) {
     const a = Number(slash[1]);
     const b = Number(slash[2]);
-    const y = Number(slash[3]);
+    const y = expandYy(slash[3]);
     // If first > 12 it is definitely DD/MM; otherwise assume MM/DD unless b > 12
     const m = a > 12 ? b : b > 12 ? a : a;
     const d = a > 12 ? a : b > 12 ? b : b;
     return fmt(y, m, d);
   }
 
-  // DD-MMM-YYYY or DD MMM YYYY (e.g. 27-Nov-2026)
-  const dmy = str.match(/^(\d{1,2})[\s/-]+([A-Za-z]+)[\s,/-]+(\d{4})$/);
+  // DD-MMM-YYYY, DD MMM YYYY, or DD-MMM-YY (e.g. 27-Nov-2026, 12-Nov-26)
+  const dmy = str.match(/^(\d{1,2})[\s/.-]+([A-Za-z]+)[\s,/.-]+['’]?(\d{2}|\d{4})$/);
   if (dmy) {
     const m = MONTH_MAP[dmy[2].toLowerCase()];
-    if (m) return fmt(Number(dmy[3]), m, Number(dmy[1]));
+    if (m) return fmt(expandYy(dmy[3]), m, Number(dmy[1]));
   }
 
-  // MMM DD, YYYY (e.g. Nov 27, 2026)
-  const mdy = str.match(/^([A-Za-z]+)[\s-]+(\d{1,2})[\s,/-]+(\d{4})$/);
+  // MMM DD, YYYY or MMM DD, YY (e.g. Nov 27, 2026, Nov 12, 26)
+  const mdy = str.match(/^([A-Za-z]+)[\s/.-]+(\d{1,2})[\s,/.-]+['’]?(\d{2}|\d{4})$/);
   if (mdy) {
     const m = MONTH_MAP[mdy[1].toLowerCase()];
-    if (m) return fmt(Number(mdy[3]), m, Number(mdy[2]));
+    if (m) return fmt(expandYy(mdy[3]), m, Number(mdy[2]));
   }
 
   return null;

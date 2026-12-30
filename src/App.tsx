@@ -470,6 +470,26 @@ export default function App() {
     return networkRegionSheets.filter((s) => s.id === selectedSheetId);
   }, [networkRegionSheets, selectedSheetId]);
 
+  useEffect(() => {
+    if (selectedRegion === 'all') return;
+    const validRegions = new Set(
+      sheets
+        .filter((s) => selectedNetwork === 'all' || s.network === selectedNetwork)
+        .map((s) => s.region)
+    );
+    if (!validRegions.has(selectedRegion)) {
+      setSelectedRegion('all');
+    }
+  }, [sheets, selectedNetwork, selectedRegion]);
+
+  useEffect(() => {
+    if (selectedSheetId === 'all') return;
+    const stillValid = networkRegionSheets.some((s) => s.id === selectedSheetId);
+    if (!stillValid) {
+      setSelectedSheetId('all');
+    }
+  }, [networkRegionSheets, selectedSheetId]);
+
   const allAvailableMonths = useMemo(() => {
     const map = new Map<string, string>();
     for (const s of filteredSheets) {
@@ -597,16 +617,78 @@ export default function App() {
     [sheets, fullHistoryInsights, fxRates, bonusConfig, bonusPayouts]
   );
 
-  // Month-by-month New Publishers Joined across all sheets (including 0-sale directory partners)
-  const joinedPublishersData = useMemo(
-    () =>
-      buildNewJoinedPublishers(filteredSheets, allInsights, {
-        activeMonthKeys:
-          activeMonthKeys.length > 0 ? activeMonthKeys : undefined,
-        searchQuery,
-      }),
-    [filteredSheets, allInsights, activeMonthKeys, searchQuery]
-  );
+  // Month-by-month New Publishers Joined across all sheets (including 0-sale directory partners),
+  // honoring every active top-bar filter (network, region, sheet, year, months, type, sales size, search)
+  const joinedPublishersData = useMemo(() => {
+    const raw = buildNewJoinedPublishers(filteredSheets, allInsights, {
+      activeMonthKeys: activeMonthKeys.length > 0 ? activeMonthKeys : undefined,
+      searchQuery,
+    });
+    if (selectedMediaType === 'all' && selectedTier === 'all') {
+      return raw;
+    }
+    const filteredList = raw.allJoined.filter((p) => {
+      if (
+        selectedMediaType !== 'all' &&
+        (p.mediaType || '').trim() !== selectedMediaType
+      ) {
+        return false;
+      }
+      if (selectedTier !== 'all') {
+        const rev = p.totalRevenue;
+        if (selectedTier === 'zero' && rev > 0) return false;
+        if (selectedTier === 'micro' && (rev <= 0 || rev > 500)) return false;
+        if (selectedTier === 'mid' && (rev <= 500 || rev > 2000)) return false;
+        if (selectedTier === 'top' && rev <= 2000) return false;
+      }
+      return true;
+    });
+    const groupMap = new Map<
+      string,
+      {
+        monthKey: string;
+        monthLabel: string;
+        count: number;
+        totalRevenue: number;
+        totalClicks: number;
+        publishers: typeof filteredList;
+      }
+    >();
+    const countByMonth = new Map<string, number>();
+    for (const p of filteredList) {
+      countByMonth.set(
+        p.joiningMonthKey,
+        (countByMonth.get(p.joiningMonthKey) || 0) + 1
+      );
+      const grp = groupMap.get(p.joiningMonthKey) || {
+        monthKey: p.joiningMonthKey,
+        monthLabel: p.joiningMonthLabel,
+        count: 0,
+        totalRevenue: 0,
+        totalClicks: 0,
+        publishers: [],
+      };
+      grp.count += 1;
+      grp.totalRevenue += p.joiningMonthRevenue;
+      grp.totalClicks += p.joiningMonthClicks;
+      grp.publishers.push(p);
+      groupMap.set(p.joiningMonthKey, grp);
+    }
+    return {
+      allJoined: filteredList,
+      byMonth: Array.from(groupMap.values()).sort((a, b) =>
+        b.monthKey.localeCompare(a.monthKey)
+      ),
+      countByMonth,
+    };
+  }, [
+    filteredSheets,
+    allInsights,
+    activeMonthKeys,
+    searchQuery,
+    selectedMediaType,
+    selectedTier,
+  ]);
 
   const latestJoinSummary = useMemo(() => {
     const targetMonthKey =
@@ -1042,6 +1124,7 @@ export default function App() {
             onOpenConsistent={() => handleJumpToSegment('consistent')}
             onOpenGuide={() => setIsGuideOpen(true)}
             fxRates={fxRates}
+            customEmails={customEmails}
           />
         )}
 

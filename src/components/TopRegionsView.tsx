@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Award,
   CheckCircle2,
   Download,
@@ -17,6 +20,10 @@ import {
   PublisherInsight,
 } from '../types/affiliate';
 import { formatCurrency, formatInt } from '../utils/analyzer';
+import {
+  compareNullableNumber,
+  compareNullableString,
+} from '../utils/dateFormat';
 import {
   MonthlyNewPublishersGroup,
   NewJoinedPublisher,
@@ -42,9 +49,11 @@ interface TopRegionsViewProps {
 
 type GroupMode = 'network_region' | 'region';
 type RankSortField =
+  | 'label'
   | 'totalUsd'
   | 'latestUsd'
   | 'momPct'
+  | 'payoutUsd'
   | 'cr'
   | 'totalClicks'
   | 'activePubs';
@@ -99,6 +108,7 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
 }) => {
   const [groupMode, setGroupMode] = useState<GroupMode>('network_region');
   const [sortBy, setSortBy] = useState<RankSortField>('totalUsd');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [selectedRegionKey, setSelectedRegionKey] = useState<string>('');
   // Period filter: '' = all. monthKey is YYYY-MM, so year = slice(0,4), month = slice(5,7).
   // Every region is then counted on the SAME period, so a sheet with more
@@ -437,20 +447,34 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
     }
 
     const sortedList = [...rawList].sort((a, b) => {
+      let cmp = 0;
       switch (sortBy) {
+        case 'label':
+          return compareNullableString(a.label, b.label, sortDir);
         case 'latestUsd':
-          return b.latestUsd - a.latestUsd;
+          cmp = compareNullableNumber(a.latestUsd, b.latestUsd, sortDir);
+          break;
         case 'momPct':
-          return (b.momPct ?? -9999) - (a.momPct ?? -9999);
+          cmp = compareNullableNumber(a.momPct, b.momPct, sortDir);
+          break;
+        case 'payoutUsd':
+          cmp = compareNullableNumber(a.payoutUsd, b.payoutUsd, sortDir);
+          break;
         case 'cr':
-          return b.cr - a.cr;
+          cmp = compareNullableNumber(a.cr, b.cr, sortDir);
+          break;
         case 'totalClicks':
-          return b.totalClicks - a.totalClicks;
+          cmp = compareNullableNumber(a.totalClicks, b.totalClicks, sortDir);
+          break;
         case 'activePubs':
-          return b.activePubs - a.activePubs;
+          cmp = compareNullableNumber(a.activePubs, b.activePubs, sortDir);
+          break;
         default:
-          return b.totalUsd - a.totalUsd;
+          cmp = compareNullableNumber(a.totalUsd, b.totalUsd, sortDir);
+          break;
       }
+      if (cmp !== 0) return cmp;
+      return compareNullableString(a.label, b.label, 'asc');
     });
 
     const sortedMonthsAll = Array.from(allMonthMap.entries())
@@ -478,7 +502,27 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
         active: byActive[0] || null,
       },
     };
-  }, [sheets, periodInsights, fxRates, groupMode, sortBy, joinedPublishersData, periodYear, periodMonth]);
+  }, [sheets, periodInsights, fxRates, groupMode, sortBy, sortDir, joinedPublishersData, periodYear, periodMonth]);
+
+  const toggleRegionHeaderSort = (field: RankSortField) => {
+    if (sortBy === field) {
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+    } else {
+      setSortBy(field);
+      setSortDir(field === 'label' ? 'asc' : 'desc');
+    }
+  };
+
+  const renderRegionSortIcon = (field: RankSortField) => {
+    if (sortBy !== field) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-400" />;
+    }
+    return sortDir === 'desc' ? (
+      <ArrowDown className="w-3 h-3 text-blue-700" />
+    ) : (
+      <ArrowUp className="w-3 h-3 text-blue-700" />
+    );
+  };
 
   const focusedRegion = useMemo(() => {
     if (regionList.length === 0) return null;
@@ -1014,16 +1058,174 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
                 <th className="py-2.5 px-3">#</th>
-                <th className="py-2.5 px-3">Region / Network</th>
+                <th
+                  className="py-2.5 px-3 whitespace-nowrap"
+                  aria-sort={
+                    sortBy === 'label'
+                      ? sortDir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleRegionHeaderSort('label')}
+                    className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer ${
+                      sortBy === 'label' ? 'text-blue-700' : ''
+                    }`}
+                  >
+                    Region / Network
+                    {renderRegionSortIcon('label')}
+                  </button>
+                </th>
                 <th className="py-2.5 px-3 text-right">Share</th>
-                <th className="py-2.5 px-3 text-right">Total Sales (USD)</th>
-                <th className="py-2.5 px-3 text-right">Latest Mo (USD)</th>
-                <th className="py-2.5 px-3 text-right">MoM Δ</th>
-                <th className="py-2.5 px-3 text-right">Payout (USD)</th>
-                <th className="py-2.5 px-3 text-right">Clicks / Orders</th>
-                <th className="py-2.5 px-3 text-right">CR % / AOV</th>
-                <th className="py-2.5 px-3 text-right">
-                  Active / New Joined
+                <th
+                  className="py-2.5 px-3 text-right whitespace-nowrap"
+                  aria-sort={
+                    sortBy === 'totalUsd'
+                      ? sortDir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleRegionHeaderSort('totalUsd')}
+                    className={`inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 cursor-pointer ${
+                      sortBy === 'totalUsd' ? 'text-blue-700' : ''
+                    }`}
+                  >
+                    Total Sales (USD)
+                    {renderRegionSortIcon('totalUsd')}
+                  </button>
+                </th>
+                <th
+                  className="py-2.5 px-3 text-right whitespace-nowrap"
+                  aria-sort={
+                    sortBy === 'latestUsd'
+                      ? sortDir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleRegionHeaderSort('latestUsd')}
+                    className={`inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 cursor-pointer ${
+                      sortBy === 'latestUsd' ? 'text-blue-700' : ''
+                    }`}
+                  >
+                    Latest Mo (USD)
+                    {renderRegionSortIcon('latestUsd')}
+                  </button>
+                </th>
+                <th
+                  className="py-2.5 px-3 text-right whitespace-nowrap"
+                  aria-sort={
+                    sortBy === 'momPct'
+                      ? sortDir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleRegionHeaderSort('momPct')}
+                    className={`inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 cursor-pointer ${
+                      sortBy === 'momPct' ? 'text-blue-700' : ''
+                    }`}
+                  >
+                    MoM Δ
+                    {renderRegionSortIcon('momPct')}
+                  </button>
+                </th>
+                <th
+                  className="py-2.5 px-3 text-right whitespace-nowrap"
+                  aria-sort={
+                    sortBy === 'payoutUsd'
+                      ? sortDir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleRegionHeaderSort('payoutUsd')}
+                    className={`inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 cursor-pointer ${
+                      sortBy === 'payoutUsd' ? 'text-blue-700' : ''
+                    }`}
+                  >
+                    Payout (USD)
+                    {renderRegionSortIcon('payoutUsd')}
+                  </button>
+                </th>
+                <th
+                  className="py-2.5 px-3 text-right whitespace-nowrap"
+                  aria-sort={
+                    sortBy === 'totalClicks'
+                      ? sortDir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleRegionHeaderSort('totalClicks')}
+                    className={`inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 cursor-pointer ${
+                      sortBy === 'totalClicks' ? 'text-blue-700' : ''
+                    }`}
+                  >
+                    Clicks / Orders
+                    {renderRegionSortIcon('totalClicks')}
+                  </button>
+                </th>
+                <th
+                  className="py-2.5 px-3 text-right whitespace-nowrap"
+                  aria-sort={
+                    sortBy === 'cr'
+                      ? sortDir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleRegionHeaderSort('cr')}
+                    className={`inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 cursor-pointer ${
+                      sortBy === 'cr' ? 'text-blue-700' : ''
+                    }`}
+                  >
+                    CR % / AOV
+                    {renderRegionSortIcon('cr')}
+                  </button>
+                </th>
+                <th
+                  className="py-2.5 px-3 text-right whitespace-nowrap"
+                  aria-sort={
+                    sortBy === 'activePubs'
+                      ? sortDir === 'asc'
+                        ? 'ascending'
+                        : 'descending'
+                      : 'none'
+                  }
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleRegionHeaderSort('activePubs')}
+                    className={`inline-flex items-center justify-end gap-1 ml-auto hover:text-slate-900 cursor-pointer ${
+                      sortBy === 'activePubs' ? 'text-blue-700' : ''
+                    }`}
+                  >
+                    Active / New Joined
+                    {renderRegionSortIcon('activePubs')}
+                  </button>
                 </th>
                 <th className="py-2.5 px-3 text-right">VIP / Ris / Drop</th>
                 <th className="py-2.5 px-4">#1 Top Publisher</th>

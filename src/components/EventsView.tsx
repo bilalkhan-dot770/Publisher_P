@@ -20,7 +20,7 @@ import {
   PublisherInsight,
 } from '../types/affiliate';
 import { formatCurrency, formatInt } from '../utils/analyzer';
-import { formatJoinDate } from '../utils/dateFormat';
+import { compareNullableNumber, formatJoinDate } from '../utils/dateFormat';
 import {
   exportBestRegionPerEventExcel,
   exportEventPublishersExcel,
@@ -71,7 +71,15 @@ interface EventsViewProps {
 
 type ActiveEventsTab = 'regions' | 'publishers' | 'all_events';
 type PubStatusFilter = 'all' | 'growing' | 'declining' | 'new';
-type RegionSortKey = 'region' | 'usdRevenue' | 'prevUsdRevenue' | 'yoyPct' | 'orders';
+type YearViewMode = 'compare' | 'single';
+type RegionSortKey =
+  | 'region'
+  | 'usdRevenue'
+  | 'prevUsdRevenue'
+  | 'yoyPct'
+  | 'orders'
+  | 'clicks'
+  | 'usdCommission';
 
 const EVENTS_VIEW_STORAGE_KEY = 'affiliatepulse_events_view_v1';
 
@@ -148,14 +156,29 @@ export const EventsView: React.FC<EventsViewProps> = ({
 }) => {
   const currentYear = new Date().getFullYear();
 
+  const [yearViewMode, setYearViewMode] = useState<YearViewMode>(() => {
+    try {
+      const raw = localStorage.getItem(EVENTS_VIEW_STORAGE_KEY);
+      if (raw) {
+        const vm = String(
+          (JSON.parse(raw) as { yearViewMode?: unknown }).yearViewMode || ''
+        );
+        if (vm === 'single' || vm === 'compare') return vm;
+      }
+    } catch {
+      // ignore corrupt storage
+    }
+    return 'compare';
+  });
+
+  const isSingleYear = yearViewMode === 'single';
+
   const [selectedYear, setSelectedYear] = useState<number>(() => {
     try {
       const raw = localStorage.getItem(EVENTS_VIEW_STORAGE_KEY);
       if (raw) {
         const y = Number((JSON.parse(raw) as { year?: unknown }).year);
-        if (
-          [currentYear + 1, currentYear, currentYear - 1, currentYear - 2].includes(y)
-        ) {
+        if (Number.isInteger(y) && y >= 2015 && y <= currentYear + 2) {
           return y;
         }
       }
@@ -277,6 +300,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
         JSON.stringify({
           eventId: selectedEventId,
           year: selectedYear,
+          yearViewMode,
           scope,
           breakdown,
         })
@@ -284,27 +308,57 @@ export const EventsView: React.FC<EventsViewProps> = ({
     } catch {
       // ignore storage failures
     }
-  }, [selectedEventId, selectedYear, scope, breakdown]);
+  }, [selectedEventId, selectedYear, yearViewMode, scope, breakdown]);
+
+  useEffect(() => {
+    if (isSingleYear && pubStatusFilter !== 'all') {
+      setPubStatusFilter('all');
+    }
+    if (
+      isSingleYear &&
+      (sortKey === 'prevUsdRevenue' || sortKey === 'yoyPct')
+    ) {
+      setSortKey('usdRevenue');
+      setSortDesc(true);
+    }
+  }, [isSingleYear, pubStatusFilter, sortKey]);
 
   useEffect(() => {
     setPublisherLimit(10);
-  }, [selectedEventId, selectedYear, scope, pubStatusFilter, pubSearch, globalSearch, localNetworkFilter, localRegionFilter, localSheetFilter]);
+  }, [selectedEventId, selectedYear, yearViewMode, scope, pubStatusFilter, pubSearch, globalSearch, localNetworkFilter, localRegionFilter, localSheetFilter]);
 
   useEffect(() => {
     setExpandedRegionKey(null);
-  }, [selectedEventId, selectedYear, breakdown, scope]);
+  }, [selectedEventId, selectedYear, yearViewMode, breakdown, scope]);
 
   const selectedEvent =
     allEvents.find((e) => e.id === selectedEventId) || allEvents[0];
   const prevYear = selectedYear - 1;
 
-  const yearOptions = useMemo(
-    () =>
-      Array.from(
-        new Set([currentYear + 1, currentYear, currentYear - 1, currentYear - 2])
-      ).sort((a, b) => b - a),
-    [currentYear]
-  );
+  const yearOptions = useMemo(() => {
+    const years = new Set<number>([
+      currentYear + 1,
+      currentYear,
+      currentYear - 1,
+      currentYear - 2,
+      selectedYear,
+    ]);
+    for (const sh of sheets) {
+      for (const r of sh.summaryRows) {
+        const y = Number(r.monthKey.slice(0, 4));
+        if (y >= 2015 && y <= currentYear + 2) years.add(y);
+      }
+      for (const r of sh.publisherRows) {
+        const y = Number(r.monthKey.slice(0, 4));
+        if (y >= 2015 && y <= currentYear + 2) years.add(y);
+      }
+      for (const r of sh.dailyRows || []) {
+        const y = Number(r.dateKey.slice(0, 4));
+        if (y >= 2015 && y <= currentYear + 2) years.add(y);
+      }
+    }
+    return Array.from(years).sort((a, b) => b - a);
+  }, [currentYear, selectedYear, sheets]);
 
   // Available options for Filters panel
   const networkOptions = useMemo(() => {
@@ -315,24 +369,43 @@ export const EventsView: React.FC<EventsViewProps> = ({
     return Array.from(s).sort();
   }, [sheets]);
 
-  const regionOptions = useMemo(() => {
-    const s = new Set<string>();
-    for (const sh of sheets) {
-      if (sh.region) s.add(sh.region.trim());
-    }
-    return Array.from(s).sort();
-  }, [sheets]);
-
   const effectiveNetwork =
     localNetworkFilter === 'all' || networkOptions.includes(localNetworkFilter)
       ? localNetworkFilter
       : 'all';
+
+  const networkScopedSheets = useMemo(
+    () =>
+      effectiveNetwork === 'all'
+        ? sheets
+        : sheets.filter((s) => s.network === effectiveNetwork),
+    [sheets, effectiveNetwork]
+  );
+
+  const regionOptions = useMemo(() => {
+    const s = new Set<string>();
+    for (const sh of networkScopedSheets) {
+      if (sh.region) s.add(sh.region.trim());
+    }
+    return Array.from(s).sort();
+  }, [networkScopedSheets]);
+
   const effectiveRegion =
     localRegionFilter === 'all' || regionOptions.includes(localRegionFilter)
       ? localRegionFilter
       : 'all';
+
+  const sheetOptions = useMemo(
+    () =>
+      effectiveRegion === 'all'
+        ? networkScopedSheets
+        : networkScopedSheets.filter((s) => s.region === effectiveRegion),
+    [networkScopedSheets, effectiveRegion]
+  );
+
   const effectiveSheet =
-    localSheetFilter === 'all' || sheets.some((s) => s.id === localSheetFilter)
+    localSheetFilter === 'all' ||
+    sheetOptions.some((s) => s.id === localSheetFilter)
       ? localSheetFilter
       : 'all';
 
@@ -385,7 +458,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
         sheets: filteredSheets,
         manualDailyRows,
         events: allEvents,
-        years: [selectedYear, prevYear],
+        years: isSingleYear ? [selectedYear] : [selectedYear, prevYear],
         scope,
         overrides: dateOverrides,
         fxRates,
@@ -397,6 +470,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
       allEvents,
       selectedYear,
       prevYear,
+      isSingleYear,
       scope,
       dateOverrides,
       fxRates,
@@ -415,20 +489,18 @@ export const EventsView: React.FC<EventsViewProps> = ({
         )
       : comparison.regions;
 
-    const mult = sortDesc ? -1 : 1;
+    const dir: 'asc' | 'desc' = sortDesc ? 'desc' : 'asc';
     return [...list].sort((a, b) => {
       if (sortKey === 'region') {
-        return a.region.localeCompare(b.region) * mult;
+        return dir === 'asc'
+          ? a.region.localeCompare(b.region)
+          : b.region.localeCompare(a.region);
       }
-      const va =
+      const cmp =
         sortKey === 'yoyPct'
-          ? a.yoyPct ?? -999999
-          : a[sortKey];
-      const vb =
-        sortKey === 'yoyPct'
-          ? b.yoyPct ?? -999999
-          : b[sortKey];
-      if (va !== vb) return (va - vb) * mult;
+          ? compareNullableNumber(a.yoyPct, b.yoyPct, dir)
+          : compareNullableNumber(a[sortKey], b[sortKey], dir);
+      if (cmp !== 0) return cmp;
       return a.region.localeCompare(b.region);
     });
   }, [comparison.regions, sortKey, sortDesc, globalSearch]);
@@ -474,6 +546,25 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const isCurrentInProgress = comparison.totals.isInProgress;
 
   const dataBasisLabel = useMemo(() => {
+    if (isSingleYear) {
+      if (isCurrentInProgress) {
+        return `${eventMonthName} ${selectedYear} total (In progress — single year view)`;
+      }
+      if (selectedEvent.hasRegionalDates) {
+        return isMonthBasis
+          ? `Regional event months (${selectedYear} only · month data)`
+          : `Regional event dates (${selectedYear} only · daily data)`;
+      }
+      if (isMonthBasis) {
+        return `${eventMonthName} ${selectedYear} total (month data · single year view)`;
+      }
+      if (scope === 'window') {
+        const start = `${formatShortDayMonth(comparison.regions[0]?.windowStart || masterEventDate)}`;
+        const end = `${formatShortDayMonth(comparison.regions[0]?.windowEnd || masterEventDate)}`;
+        return `${start} – ${end}, ${selectedYear} (daily event window · single year view)`;
+      }
+      return `${formatFullDateLabel(masterEventDate)} (daily data · single year view)`;
+    }
     if (isCurrentInProgress) {
       return `${eventMonthName} total (In progress — month not finished yet, not compared with full ${eventMonthName} ${prevYear})`;
     }
@@ -492,6 +583,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
     }
     return `${formatFullDateLabel(masterEventDate)} (daily data)`;
   }, [
+    isSingleYear,
     isCurrentInProgress,
     eventMonthName,
     prevYear,
@@ -507,6 +599,15 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const categorizedPublishers = useMemo(() => {
     const q = (pubSearch || globalSearch).trim().toLowerCase();
     return comparison.mergedTopPublishers
+      .filter((row) => {
+        if (!isSingleYear) return true;
+        return (
+          row.current !== null &&
+          (row.current.usdRevenue > 0 ||
+            row.current.orders > 0 ||
+            row.current.clicks > 0)
+        );
+      })
       .map((row) => {
         const curRev = row.current?.usdRevenue ?? 0;
         const prevRev = row.prev?.usdRevenue ?? 0;
@@ -550,7 +651,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
           (row.publisherId || '').toLowerCase().includes(q)
         );
       });
-  }, [comparison.mergedTopPublishers, pubSearch, globalSearch]);
+  }, [comparison.mergedTopPublishers, isSingleYear, pubSearch, globalSearch]);
 
   const pubCounts = useMemo(() => {
     let growing = 0;
@@ -597,6 +698,37 @@ export const EventsView: React.FC<EventsViewProps> = ({
     const missingNames = comparison.totals.missingPrevYearRegionNames.join(', ');
     const warnCount = comparison.totals.dataWarningRegionsCount;
     const warnNames = comparison.totals.dataWarningRegionNames.join(', ');
+
+    if (isSingleYear) {
+      return (
+        <>
+          Sirf <strong>{selectedYear}</strong> ka data dikh raha hai (
+          {activeRegions.length}{' '}
+          {activeRegions.length === 1 ? 'region' : 'regions'}). Kul sales{' '}
+          <strong>{formatUsdWhole(comparison.totals.usdRevenue)}</strong>,{' '}
+          <strong>{formatInt(comparison.totals.orders)}</strong> orders aur{' '}
+          <strong>{formatInt(comparison.totals.clicks)}</strong> clicks. Sab se
+          zyada sales <strong>{bestRegion.region}</strong> se aayi (
+          {formatUsdWhole(bestRegion.usdRevenue)}).
+          {isCurrentInProgress && (
+            <>
+              {' '}
+              <span className="text-[#92400e] font-medium">
+                (Ye mahina abhi chal raha hai.)
+              </span>
+            </>
+          )}
+          {warnCount > 0 && (
+            <>
+              {' '}
+              <span className="text-[#92400e] font-medium">
+                ⚠ {warnNames} ka data check karein.
+              </span>
+            </>
+          )}
+        </>
+      );
+    }
 
     if (isCurrentInProgress) {
       return (
@@ -673,7 +805,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
         )}
       </>
     );
-  }, [comparison, isCurrentInProgress, eventMonthName, prevYear]);
+  }, [comparison, isSingleYear, isCurrentInProgress, eventMonthName, prevYear, selectedYear]);
 
   // Next upcoming event for bottom collapsed Event Planner bar
   const nextUpcomingEvent = useMemo(() => {
@@ -1245,19 +1377,35 @@ export const EventsView: React.FC<EventsViewProps> = ({
             </select>
 
             <select
-              aria-label="Select year comparison"
-              value={selectedYear}
+              aria-label="Select year or comparison"
+              value={`${yearViewMode}:${selectedYear}`}
               onChange={(e) => {
-                setSelectedYear(Number(e.target.value));
+                const [mode, yrStr] = e.target.value.split(':');
+                const yr = Number(yrStr);
+                if (mode === 'single' || mode === 'compare') {
+                  setYearViewMode(mode);
+                }
+                if (Number.isInteger(yr)) {
+                  setSelectedYear(yr);
+                }
                 setDateWarning(null);
               }}
               className="h-[44px] px-3.5 bg-white border border-[#d9dee7] rounded-[10px] text-[15px] font-semibold text-[#111827] tabular-nums cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#1d4ed8]/25 focus:border-[#1d4ed8]"
             >
-              {yearOptions.map((y) => (
-                <option key={y} value={y}>
-                  {y} vs {y - 1}
-                </option>
-              ))}
+              <optgroup label="Compare (2 Years)">
+                {yearOptions.map((y) => (
+                  <option key={`compare:${y}`} value={`compare:${y}`}>
+                    {y} vs {y - 1}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label="Single Year Only">
+                {yearOptions.map((y) => (
+                  <option key={`single:${y}`} value={`single:${y}`}>
+                    {y} only
+                  </option>
+                ))}
+              </optgroup>
             </select>
 
             <button
@@ -1364,8 +1512,8 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   onChange={(e) => setLocalSheetFilter(e.target.value)}
                   className="w-full h-[40px] px-3 bg-white border border-[#d9dee7] rounded-[8px] text-[#111827] font-medium cursor-pointer"
                 >
-                  <option value="all">All sheets ({sheets.length})</option>
-                  {sheets.map((s) => (
+                  <option value="all">All sheets ({sheetOptions.length})</option>
+                  {sheetOptions.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name} ({s.network} · {s.region})
                     </option>
@@ -1382,8 +1530,18 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   value={globalSearch}
                   onChange={(e) => setGlobalSearch(e.target.value)}
                   placeholder="Search region, sheet, or publisher..."
-                  className="w-full h-[40px] pl-9 pr-3 bg-white border border-[#d9dee7] rounded-[8px] text-[14px] text-[#111827] placeholder:text-[#6b7280] focus:outline-none focus:border-[#1d4ed8]"
+                  className="w-full h-[40px] pl-9 pr-8 bg-white border border-[#d9dee7] rounded-[8px] text-[14px] text-[#111827] placeholder:text-[#6b7280] focus:outline-none focus:border-[#1d4ed8]"
                 />
+                {globalSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setGlobalSearch('')}
+                    aria-label="Clear search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6b7280] hover:text-[#111827] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-3 text-[13px]">
@@ -1475,72 +1633,172 @@ export const EventsView: React.FC<EventsViewProps> = ({
         )}
 
         {/* 3. FOUR KPI CARDS */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="bg-white border border-[#d9dee7] rounded-[10px] p-5">
-            <div className="text-[14px] font-medium text-[#4b5563]">Sales</div>
-            <div className="text-[32px] font-bold tracking-[-0.02em] leading-[1.15] text-[#111827] tabular-nums mt-1.5">
-              {formatUsdWhole(comparison.totals.usdRevenue)}
-            </div>
-            <div className="text-[14px] text-[#4b5563] tabular-nums mt-1.5">
-              {prevYear}: {formatUsdWhole(comparison.totals.prevUsdRevenue)}
-            </div>
-            {renderKpiNote({
-              pct: comparison.totals.likeForLikeSalesPct,
-              showMissingPrev: true,
-              comparableCount: comparison.totals.comparableRegionsCount,
-              missingCount: comparison.totals.missingPrevYearRegionsCount,
-            })}
-          </div>
+        {(() => {
+          const activeRegCount = comparison.regions.filter(
+            (r) => r.dataSource !== 'no_data'
+          ).length;
+          const totalCr =
+            comparison.totals.clicks > 0
+              ? (comparison.totals.orders / comparison.totals.clicks) * 100
+              : null;
+          const totalEpc =
+            comparison.totals.clicks > 0
+              ? comparison.totals.usdRevenue / comparison.totals.clicks
+              : null;
+          const totalCommShare =
+            comparison.totals.usdRevenue > 0
+              ? (comparison.totals.usdCommission /
+                  comparison.totals.usdRevenue) *
+                100
+              : null;
+          const avgPerRegion =
+            activeRegCount > 0
+              ? comparison.totals.usdRevenue / activeRegCount
+              : null;
 
-          <div className="bg-white border border-[#d9dee7] rounded-[10px] p-5">
-            <div className="text-[14px] font-medium text-[#4b5563]">Orders</div>
-            <div className="text-[32px] font-bold tracking-[-0.02em] leading-[1.15] text-[#111827] tabular-nums mt-1.5">
-              {formatInt(comparison.totals.orders)}
-            </div>
-            <div className="text-[14px] text-[#4b5563] tabular-nums mt-1.5">
-              {prevYear}: {formatInt(comparison.totals.prevOrders)}
-            </div>
-            {renderKpiNote({
-              pct: comparison.totals.likeForLikeOrdersPct,
-              checkData: comparison.totals.ordersCheckData,
-              comparableCount: comparison.totals.comparableRegionsCount,
-              missingCount: comparison.totals.missingPrevYearRegionsCount,
-            })}
-          </div>
+          return (
+            <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white border border-[#d9dee7] rounded-[10px] p-5">
+                <div className="text-[14px] font-medium text-[#4b5563]">
+                  Sales
+                </div>
+                <div className="text-[32px] font-bold tracking-[-0.02em] leading-[1.15] text-[#111827] tabular-nums mt-1.5">
+                  {formatUsdWhole(comparison.totals.usdRevenue)}
+                </div>
+                {isSingleYear ? (
+                  <>
+                    <div className="text-[14px] text-[#4b5563] tabular-nums mt-1.5">
+                      {selectedYear} · {activeRegCount}{' '}
+                      {activeRegCount === 1 ? 'region' : 'regions'}
+                    </div>
+                    {isCurrentInProgress ? (
+                      <div className="mt-2 text-[14px] font-semibold text-[#92400e] flex items-center gap-1">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>In progress</span>
+                      </div>
+                    ) : avgPerRegion !== null ? (
+                      <div className="mt-2 text-[13px] text-[#4b5563] tabular-nums">
+                        Avg {formatUsdWhole(avgPerRegion)} / region
+                      </div>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    <div className="text-[14px] text-[#4b5563] tabular-nums mt-1.5">
+                      {prevYear}: {formatUsdWhole(comparison.totals.prevUsdRevenue)}
+                    </div>
+                    {renderKpiNote({
+                      pct: comparison.totals.likeForLikeSalesPct,
+                      showMissingPrev: true,
+                      comparableCount: comparison.totals.comparableRegionsCount,
+                      missingCount: comparison.totals.missingPrevYearRegionsCount,
+                    })}
+                  </>
+                )}
+              </div>
 
-          <div className="bg-white border border-[#d9dee7] rounded-[10px] p-5">
-            <div className="text-[14px] font-medium text-[#4b5563]">Clicks</div>
-            <div className="text-[32px] font-bold tracking-[-0.02em] leading-[1.15] text-[#111827] tabular-nums mt-1.5">
-              {formatInt(comparison.totals.clicks)}
-            </div>
-            <div className="text-[14px] text-[#4b5563] tabular-nums mt-1.5">
-              {prevYear}: {formatInt(comparison.totals.prevClicks)}
-            </div>
-            {renderKpiNote({
-              pct: comparison.totals.likeForLikeClicksPct,
-              comparableCount: comparison.totals.comparableRegionsCount,
-              missingCount: comparison.totals.missingPrevYearRegionsCount,
-            })}
-          </div>
+              <div className="bg-white border border-[#d9dee7] rounded-[10px] p-5">
+                <div className="text-[14px] font-medium text-[#4b5563]">
+                  Orders
+                </div>
+                <div className="text-[32px] font-bold tracking-[-0.02em] leading-[1.15] text-[#111827] tabular-nums mt-1.5">
+                  {formatInt(comparison.totals.orders)}
+                </div>
+                {isSingleYear ? (
+                  <>
+                    <div className="text-[14px] text-[#4b5563] tabular-nums mt-1.5">
+                      {totalCr !== null
+                        ? `Buy rate: ${totalCr.toFixed(2)}%`
+                        : `${selectedYear} total`}
+                    </div>
+                    {comparison.totals.ordersCheckData && (
+                      <div className="mt-2 text-[14px] font-semibold text-[#92400e] flex items-center gap-1">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>Data check karein</span>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="text-[14px] text-[#4b5563] tabular-nums mt-1.5">
+                      {prevYear}: {formatInt(comparison.totals.prevOrders)}
+                    </div>
+                    {renderKpiNote({
+                      pct: comparison.totals.likeForLikeOrdersPct,
+                      checkData: comparison.totals.ordersCheckData,
+                      comparableCount: comparison.totals.comparableRegionsCount,
+                      missingCount: comparison.totals.missingPrevYearRegionsCount,
+                    })}
+                  </>
+                )}
+              </div>
 
-          <div className="bg-white border border-[#d9dee7] rounded-[10px] p-5">
-            <div className="text-[14px] font-medium text-[#4b5563]">
-              Commission
-            </div>
-            <div className="text-[32px] font-bold tracking-[-0.02em] leading-[1.15] text-[#111827] tabular-nums mt-1.5">
-              {formatUsdWhole(comparison.totals.usdCommission)}
-            </div>
-            <div className="text-[14px] text-[#4b5563] tabular-nums mt-1.5">
-              {prevYear}: {formatUsdWhole(comparison.totals.prevUsdCommission)}
-            </div>
-            {renderKpiNote({
-              pct: comparison.totals.likeForLikeCommissionPct,
-              checkData: comparison.totals.commissionCheckData,
-              comparableCount: comparison.totals.comparableRegionsCount,
-              missingCount: comparison.totals.missingPrevYearRegionsCount,
-            })}
-          </div>
-        </section>
+              <div className="bg-white border border-[#d9dee7] rounded-[10px] p-5">
+                <div className="text-[14px] font-medium text-[#4b5563]">
+                  Clicks
+                </div>
+                <div className="text-[32px] font-bold tracking-[-0.02em] leading-[1.15] text-[#111827] tabular-nums mt-1.5">
+                  {formatInt(comparison.totals.clicks)}
+                </div>
+                {isSingleYear ? (
+                  <div className="text-[14px] text-[#4b5563] tabular-nums mt-1.5">
+                    {totalEpc !== null
+                      ? `EPC: ${formatUsdExact(totalEpc)}`
+                      : `${selectedYear} total`}
+                  </div>
+                ) : (
+                  <>
+                    <div className="text-[14px] text-[#4b5563] tabular-nums mt-1.5">
+                      {prevYear}: {formatInt(comparison.totals.prevClicks)}
+                    </div>
+                    {renderKpiNote({
+                      pct: comparison.totals.likeForLikeClicksPct,
+                      comparableCount: comparison.totals.comparableRegionsCount,
+                      missingCount: comparison.totals.missingPrevYearRegionsCount,
+                    })}
+                  </>
+                )}
+              </div>
+
+              <div className="bg-white border border-[#d9dee7] rounded-[10px] p-5">
+                <div className="text-[14px] font-medium text-[#4b5563]">
+                  Commission
+                </div>
+                <div className="text-[32px] font-bold tracking-[-0.02em] leading-[1.15] text-[#111827] tabular-nums mt-1.5">
+                  {formatUsdWhole(comparison.totals.usdCommission)}
+                </div>
+                {isSingleYear ? (
+                  <>
+                    <div className="text-[14px] text-[#4b5563] tabular-nums mt-1.5">
+                      {totalCommShare !== null
+                        ? `${totalCommShare.toFixed(1)}% of sales`
+                        : `${selectedYear} total`}
+                    </div>
+                    {comparison.totals.commissionCheckData && (
+                      <div className="mt-2 text-[14px] font-semibold text-[#92400e] flex items-center gap-1">
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                        <span>Data check karein</span>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="text-[14px] text-[#4b5563] tabular-nums mt-1.5">
+                      {prevYear}:{' '}
+                      {formatUsdWhole(comparison.totals.prevUsdCommission)}
+                    </div>
+                    {renderKpiNote({
+                      pct: comparison.totals.likeForLikeCommissionPct,
+                      checkData: comparison.totals.commissionCheckData,
+                      comparableCount: comparison.totals.comparableRegionsCount,
+                      missingCount: comparison.totals.missingPrevYearRegionsCount,
+                    })}
+                  </>
+                )}
+              </div>
+            </section>
+          );
+        })()}
 
         {/* 4. SHORT SUMMARY BOX IN ROMAN URDU */}
         <section
@@ -1610,33 +1868,67 @@ export const EventsView: React.FC<EventsViewProps> = ({
                         Sales {selectedYear}
                       </button>
                     </th>
-                    <th className="py-3.5 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => toggleRegionSort('prevUsdRevenue')}
-                        className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
-                      >
-                        Sales {prevYear}
-                      </button>
-                    </th>
-                    <th className="py-3.5 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => toggleRegionSort('yoyPct')}
-                        className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
-                      >
-                        Change
-                      </button>
-                    </th>
-                    <th className="py-3.5 px-5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => toggleRegionSort('orders')}
-                        className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
-                      >
-                        Orders
-                      </button>
-                    </th>
+                    {isSingleYear ? (
+                      <>
+                        <th className="py-3.5 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => toggleRegionSort('orders')}
+                            className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                          >
+                            Orders
+                          </button>
+                        </th>
+                        <th className="py-3.5 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => toggleRegionSort('clicks')}
+                            className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                          >
+                            Clicks
+                          </button>
+                        </th>
+                        <th className="py-3.5 px-5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => toggleRegionSort('usdCommission')}
+                            className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                          >
+                            Commission
+                          </button>
+                        </th>
+                      </>
+                    ) : (
+                      <>
+                        <th className="py-3.5 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => toggleRegionSort('prevUsdRevenue')}
+                            className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                          >
+                            Sales {prevYear}
+                          </button>
+                        </th>
+                        <th className="py-3.5 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => toggleRegionSort('yoyPct')}
+                            className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                          >
+                            Change
+                          </button>
+                        </th>
+                        <th className="py-3.5 px-5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => toggleRegionSort('orders')}
+                            className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                          >
+                            Orders
+                          </button>
+                        </th>
+                      </>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#e5e7eb] text-[15px]">
@@ -1686,28 +1978,59 @@ export const EventsView: React.FC<EventsViewProps> = ({
                                 ? '—'
                                 : formatUsdWhole(reg.usdRevenue)}
                             </td>
-                            <td className="py-4 px-4 text-right tabular-nums text-[#4b5563] whitespace-nowrap">
-                              {reg.prevDataSource === 'no_data'
-                                ? '—'
-                                : formatUsdWhole(reg.prevUsdRevenue)}
-                            </td>
-                            <td className="py-4 px-4 text-right whitespace-nowrap">
-                              {renderChangeCell(reg)}
-                            </td>
-                            <td className="py-4 px-5 text-right tabular-nums whitespace-nowrap">
-                              <span className="text-[#111827]">
-                                {formatInt(reg.orders)}
-                              </span>
-                              {reg.checkData && (
-                                <span
-                                  title={reg.checkDataReasons.join(' · ')}
-                                  className="ml-2 inline-flex items-center gap-1 text-[13px] font-semibold text-[#92400e]"
-                                >
-                                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                                  Check data
-                                </span>
-                              )}
-                            </td>
+                            {isSingleYear ? (
+                              <>
+                                <td className="py-4 px-4 text-right tabular-nums whitespace-nowrap">
+                                  <span className="text-[#111827]">
+                                    {formatInt(reg.orders)}
+                                  </span>
+                                  {reg.checkData && (
+                                    <span
+                                      title={reg.checkDataReasons.join(' · ')}
+                                      className="ml-2 inline-flex items-center gap-1 text-[13px] font-semibold text-[#92400e]"
+                                    >
+                                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                      Check data
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-4 px-4 text-right tabular-nums text-[#4b5563] whitespace-nowrap">
+                                  {reg.dataSource === 'no_data'
+                                    ? '—'
+                                    : formatInt(reg.clicks)}
+                                </td>
+                                <td className="py-4 px-5 text-right tabular-nums text-[#111827] whitespace-nowrap">
+                                  {reg.dataSource === 'no_data'
+                                    ? '—'
+                                    : formatUsdWhole(reg.usdCommission)}
+                                </td>
+                              </>
+                            ) : (
+                              <>
+                                <td className="py-4 px-4 text-right tabular-nums text-[#4b5563] whitespace-nowrap">
+                                  {reg.prevDataSource === 'no_data'
+                                    ? '—'
+                                    : formatUsdWhole(reg.prevUsdRevenue)}
+                                </td>
+                                <td className="py-4 px-4 text-right whitespace-nowrap">
+                                  {renderChangeCell(reg)}
+                                </td>
+                                <td className="py-4 px-5 text-right tabular-nums whitespace-nowrap">
+                                  <span className="text-[#111827]">
+                                    {formatInt(reg.orders)}
+                                  </span>
+                                  {reg.checkData && (
+                                    <span
+                                      title={reg.checkDataReasons.join(' · ')}
+                                      className="ml-2 inline-flex items-center gap-1 text-[13px] font-semibold text-[#92400e]"
+                                    >
+                                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                      Check data
+                                    </span>
+                                  )}
+                                </td>
+                              </>
+                            )}
                           </tr>
 
                           {isExpanded && (
@@ -1855,47 +2178,50 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     />
                   </div>
 
-                  <div
-                    role="group"
-                    aria-label="Filter publishers"
-                    className="inline-flex items-center gap-1 p-1 bg-[#f5f7fa] rounded-[8px]"
-                  >
-                    {(
-                      [
-                        { id: 'all', label: `All (${pubCounts.all})` },
-                        {
-                          id: 'growing',
-                          label: `Growing (${pubCounts.growing})`,
-                        },
-                        {
-                          id: 'declining',
-                          label: `Declining (${pubCounts.declining})`,
-                        },
-                        { id: 'new', label: `New (${pubCounts.new})` },
-                      ] as const
-                    ).map((opt) => {
-                      const active = pubStatusFilter === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setPubStatusFilter(opt.id)}
-                          className={`px-3 py-1.5 text-[13px] font-medium rounded-[6px] whitespace-nowrap cursor-pointer transition-colors ${
-                            active
-                              ? 'bg-white text-[#111827] shadow-sm font-semibold'
-                              : 'text-[#4b5563] hover:text-[#111827]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {!isSingleYear && (
+                    <div
+                      role="group"
+                      aria-label="Filter publishers"
+                      className="inline-flex items-center gap-1 p-1 bg-[#f5f7fa] rounded-[8px]"
+                    >
+                      {(
+                        [
+                          { id: 'all', label: `All (${pubCounts.all})` },
+                          {
+                            id: 'growing',
+                            label: `Growing (${pubCounts.growing})`,
+                          },
+                          {
+                            id: 'declining',
+                            label: `Declining (${pubCounts.declining})`,
+                          },
+                          { id: 'new', label: `New (${pubCounts.new})` },
+                        ] as const
+                      ).map((opt) => {
+                        const active = pubStatusFilter === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setPubStatusFilter(opt.id)}
+                            className={`px-3 py-1.5 text-[13px] font-medium rounded-[6px] whitespace-nowrap cursor-pointer transition-colors ${
+                              active
+                                ? 'bg-white text-[#111827] shadow-sm font-semibold'
+                                : 'text-[#4b5563] hover:text-[#111827]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <span className="text-[13px] text-[#4b5563] whitespace-nowrap">
                   Showing {Math.min(publisherLimit, visiblePublishers.length)}{' '}
                   of {visiblePublishers.length}
+                  {isSingleYear ? ` active in ${selectedYear}` : ''}
                 </span>
               </div>
 
@@ -1908,12 +2234,25 @@ export const EventsView: React.FC<EventsViewProps> = ({
                       <th className="py-3.5 px-3 text-right whitespace-nowrap">
                         Sales {selectedYear}
                       </th>
-                      <th className="py-3.5 px-3 text-right whitespace-nowrap">
-                        Sales {prevYear}
-                      </th>
-                      <th className="py-3.5 px-3 text-right whitespace-nowrap">
-                        Change
-                      </th>
+                      {isSingleYear ? (
+                        <>
+                          <th className="py-3.5 px-3 text-right whitespace-nowrap">
+                            Orders
+                          </th>
+                          <th className="py-3.5 px-3 text-right whitespace-nowrap">
+                            Clicks
+                          </th>
+                        </>
+                      ) : (
+                        <>
+                          <th className="py-3.5 px-3 text-right whitespace-nowrap">
+                            Sales {prevYear}
+                          </th>
+                          <th className="py-3.5 px-3 text-right whitespace-nowrap">
+                            Change
+                          </th>
+                        </>
+                      )}
                       <th className="py-3.5 px-5 text-right whitespace-nowrap">
                         Email
                       </th>
@@ -1996,46 +2335,63 @@ export const EventsView: React.FC<EventsViewProps> = ({
                                 ? formatUsdWhole(row.current.usdRevenue)
                                 : '$0'}
                             </td>
-                            <td
-                              className="py-3.5 px-3 text-right tabular-nums text-[#4b5563] whitespace-nowrap"
-                              title={
-                                row.prev
-                                  ? formatUsdExact(row.prev.usdRevenue)
-                                  : undefined
-                              }
-                            >
-                              {row.prev
-                                ? formatUsdWhole(row.prev.usdRevenue)
-                                : '—'}
-                            </td>
-                            <td className="py-3.5 px-3 text-right whitespace-nowrap">
-                              {isCurrentInProgress ? (
-                                <span className="text-[#92400e] font-medium">
-                                  In progress
-                                </span>
-                              ) : row.status === 'new' ? (
-                                <span className="text-[#166534] font-semibold">
-                                  New
-                                </span>
-                              ) : row.isDropped ? (
-                                <span className="text-[#b91c1c] font-semibold">
-                                  ▼ 100%
-                                </span>
-                              ) : row.salesChangePct !== null ? (
-                                <span
-                                  className={`font-semibold tabular-nums ${
-                                    row.salesChangePct >= 0
-                                      ? 'text-[#166534]'
-                                      : 'text-[#b91c1c]'
-                                  }`}
+                            {isSingleYear ? (
+                              <>
+                                <td className="py-3.5 px-3 text-right tabular-nums text-[#111827] whitespace-nowrap">
+                                  {row.current
+                                    ? formatInt(row.current.orders)
+                                    : '0'}
+                                </td>
+                                <td className="py-3.5 px-3 text-right tabular-nums text-[#4b5563] whitespace-nowrap">
+                                  {row.current
+                                    ? formatInt(row.current.clicks)
+                                    : '0'}
+                                </td>
+                              </>
+                            ) : (
+                              <>
+                                <td
+                                  className="py-3.5 px-3 text-right tabular-nums text-[#4b5563] whitespace-nowrap"
+                                  title={
+                                    row.prev
+                                      ? formatUsdExact(row.prev.usdRevenue)
+                                      : undefined
+                                  }
                                 >
-                                  {row.salesChangePct >= 0 ? '▲' : '▼'}{' '}
-                                  {Math.abs(row.salesChangePct).toFixed(1)}%
-                                </span>
-                              ) : (
-                                <span className="text-[#4b5563]">—</span>
-                              )}
-                            </td>
+                                  {row.prev
+                                    ? formatUsdWhole(row.prev.usdRevenue)
+                                    : '—'}
+                                </td>
+                                <td className="py-3.5 px-3 text-right whitespace-nowrap">
+                                  {isCurrentInProgress ? (
+                                    <span className="text-[#92400e] font-medium">
+                                      In progress
+                                    </span>
+                                  ) : row.status === 'new' ? (
+                                    <span className="text-[#166534] font-semibold">
+                                      New
+                                    </span>
+                                  ) : row.isDropped ? (
+                                    <span className="text-[#b91c1c] font-semibold">
+                                      ▼ 100%
+                                    </span>
+                                  ) : row.salesChangePct !== null ? (
+                                    <span
+                                      className={`font-semibold tabular-nums ${
+                                        row.salesChangePct >= 0
+                                          ? 'text-[#166534]'
+                                          : 'text-[#b91c1c]'
+                                      }`}
+                                    >
+                                      {row.salesChangePct >= 0 ? '▲' : '▼'}{' '}
+                                      {Math.abs(row.salesChangePct).toFixed(1)}%
+                                    </span>
+                                  ) : (
+                                    <span className="text-[#4b5563]">—</span>
+                                  )}
+                                </td>
+                              </>
+                            )}
                             <td className="py-3.5 px-5 text-right whitespace-nowrap">
                               {insight ? (
                                 <button
@@ -2093,12 +2449,25 @@ export const EventsView: React.FC<EventsViewProps> = ({
                     <th className="py-3.5 px-4 text-right whitespace-nowrap">
                       Sales {selectedYear}
                     </th>
-                    <th className="py-3.5 px-4 text-right whitespace-nowrap">
-                      Sales {prevYear}
-                    </th>
-                    <th className="py-3.5 px-5 text-right whitespace-nowrap">
-                      Change
-                    </th>
+                    {isSingleYear ? (
+                      <>
+                        <th className="py-3.5 px-4 text-left whitespace-nowrap">
+                          Top Region
+                        </th>
+                        <th className="py-3.5 px-5 text-right whitespace-nowrap">
+                          Orders
+                        </th>
+                      </>
+                    ) : (
+                      <>
+                        <th className="py-3.5 px-4 text-right whitespace-nowrap">
+                          Sales {prevYear}
+                        </th>
+                        <th className="py-3.5 px-5 text-right whitespace-nowrap">
+                          Change
+                        </th>
+                      </>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#e5e7eb] text-[15px]">
@@ -2166,47 +2535,95 @@ export const EventsView: React.FC<EventsViewProps> = ({
                           </div>
                           <div className="text-[12px] text-[#4b5563] mt-0.5">
                             {formatShortDayMonth(evDate)}
-                            {topRegion ? ` · Top: ${topRegion.region}` : ''}
-                            {comparableRegs.length > 0 && !isRowInProgress
-                              ? ` · Same ${comparableRegs.length} ${
-                                  comparableRegs.length === 1
-                                    ? 'region'
-                                    : 'regions'
-                                }`
-                              : ''}
+                            {isSingleYear ? (
+                              (() => {
+                                const activeRegs = (y1?.regions || []).filter(
+                                  (r) => r.dataSource !== 'no_data'
+                                ).length;
+                                return activeRegs > 0
+                                  ? ` · ${activeRegs} ${
+                                      activeRegs === 1 ? 'region' : 'regions'
+                                    }`
+                                  : '';
+                              })()
+                            ) : (
+                              <>
+                                {topRegion ? ` · Top: ${topRegion.region}` : ''}
+                                {comparableRegs.length > 0 && !isRowInProgress
+                                  ? ` · Same ${comparableRegs.length} ${
+                                      comparableRegs.length === 1
+                                        ? 'region'
+                                        : 'regions'
+                                    }`
+                                  : ''}
+                              </>
+                            )}
                           </div>
                         </td>
                         <td className="py-4 px-4 text-right font-semibold tabular-nums text-[#111827] whitespace-nowrap">
                           {curTotal > 0 ? formatUsdWhole(curTotal) : '—'}
                         </td>
-                        <td className="py-4 px-4 text-right tabular-nums text-[#4b5563] whitespace-nowrap">
-                          {prevTotal > 0 ? formatUsdWhole(prevTotal) : '—'}
-                        </td>
-                        <td className="py-4 px-5 text-right whitespace-nowrap">
-                          {isRowInProgress ||
-                          (rowIsMonthUpcoming && curTotal > 0 && scope === 'month') ? (
-                            <span className="text-[#92400e] font-semibold">
-                              In progress
-                            </span>
-                          ) : lflPct !== null ? (
-                            <span
-                              className={`font-semibold tabular-nums ${
-                                lflPct >= 0
-                                  ? 'text-[#166534]'
-                                  : 'text-[#b91c1c]'
-                              }`}
-                            >
-                              {lflPct >= 0 ? '▲' : '▼'}{' '}
-                              {Math.abs(lflPct).toFixed(1)}%
-                            </span>
-                          ) : curTotal > 0 ? (
-                            <span className="text-[#4b5563]">
-                              No {prevYear} data
-                            </span>
-                          ) : (
-                            <span className="text-[#6b7280]">—</span>
-                          )}
-                        </td>
+                        {isSingleYear ? (
+                          <>
+                            <td className="py-4 px-4 text-left text-[#4b5563] whitespace-nowrap">
+                              {topRegion
+                                ? `${topRegion.region} (${formatUsdWhole(topRegion.usdRevenue)})`
+                                : '—'}
+                            </td>
+                            <td className="py-4 px-5 text-right tabular-nums whitespace-nowrap">
+                              {isRowInProgress ||
+                              (rowIsMonthUpcoming &&
+                                curTotal > 0 &&
+                                scope === 'month') ? (
+                                <span className="text-[#92400e] font-semibold">
+                                  In progress
+                                </span>
+                              ) : (
+                                <span className="text-[#111827]">
+                                  {formatInt(
+                                    (y1?.regions || []).reduce(
+                                      (s, r) => s + r.orders,
+                                      0
+                                    )
+                                  )}
+                                </span>
+                              )}
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="py-4 px-4 text-right tabular-nums text-[#4b5563] whitespace-nowrap">
+                              {prevTotal > 0 ? formatUsdWhole(prevTotal) : '—'}
+                            </td>
+                            <td className="py-4 px-5 text-right whitespace-nowrap">
+                              {isRowInProgress ||
+                              (rowIsMonthUpcoming &&
+                                curTotal > 0 &&
+                                scope === 'month') ? (
+                                <span className="text-[#92400e] font-semibold">
+                                  In progress
+                                </span>
+                              ) : lflPct !== null ? (
+                                <span
+                                  className={`font-semibold tabular-nums ${
+                                    lflPct >= 0
+                                      ? 'text-[#166534]'
+                                      : 'text-[#b91c1c]'
+                                  }`}
+                                >
+                                  {lflPct >= 0 ? '▲' : '▼'}{' '}
+                                  {Math.abs(lflPct).toFixed(1)}%
+                                </span>
+                              ) : curTotal > 0 ? (
+                                <span className="text-[#4b5563]">
+                                  No {prevYear} data
+                                </span>
+                              ) : (
+                                <span className="text-[#6b7280]">—</span>
+                              )}
+                            </td>
+                          </>
+                        )}
                       </tr>
                     );
                   })}

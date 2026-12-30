@@ -17,6 +17,7 @@ import {
   OutreachStatus,
   PublisherInsight,
 } from '../types/affiliate';
+import { compareNullableNumber, parseDateToTimestamp } from '../utils/dateFormat';
 
 interface OutreachLogViewProps {
   sheets: LinkedSheet[];
@@ -487,7 +488,15 @@ export const OutreachLogView: React.FC<OutreachLogViewProps> = ({
           item.rec.note.toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => b.effDate.localeCompare(a.effDate));
+      .sort((a, b) => {
+        const cmp = compareNullableNumber(
+          parseDateToTimestamp(a.effDate),
+          parseDateToTimestamp(b.effDate),
+          'desc'
+        );
+        if (cmp !== 0) return cmp;
+        return a.name.localeCompare(b.name);
+      });
   }, [outreachMap, publisherByUid, customEmails, logSearch, statusFilter, todayIso]);
 
   const counts = useMemo(() => {

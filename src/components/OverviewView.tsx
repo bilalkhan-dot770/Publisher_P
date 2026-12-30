@@ -20,6 +20,7 @@ import {
   PublisherSegment,
 } from '../types/affiliate';
 import { formatCurrency, formatInt } from '../utils/analyzer';
+import { ActivePublishersModal } from './ActivePublishersModal';
 import { DEFAULT_FX_RATES, getRateToUsd } from './UsdSummaryView';
 
 interface OverviewViewProps {
@@ -49,6 +50,7 @@ interface OverviewViewProps {
   /** FX rates used to convert every sheet's money figures to USD. When
       omitted, the app's default rates are used. */
   fxRates?: FxRatesConfig;
+  customEmails?: Record<string, string>;
 }
 
 export const OverviewView: React.FC<OverviewViewProps> = ({
@@ -76,8 +78,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onOpenConsistent,
   onOpenGuide,
   fxRates = DEFAULT_FX_RATES,
+  customEmails,
 }) => {
   const [hoveredMonthKey, setHoveredMonthKey] = useState<string | null>(null);
+  const [isActiveModalOpen, setIsActiveModalOpen] = useState(false);
   const backupInputRef = useRef<HTMLInputElement>(null);
 
   // All aggregated money on this page is USD: every sheet's revenue and
@@ -402,23 +406,23 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               ? `Total Sales (${totals.latest?.monthLabel || 'Month'}, USD)`
               : 'Total Sales (USD)'}
           </div>
-          <div className="mt-2 flex items-baseline justify-between gap-2">
-            <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+            <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums whitespace-nowrap">
               {formatCurrency(totals.totalRevenue, currency)}
             </span>
             {totals.latest && totals.latest.revenueChangePct !== null && (
               <span
                 title="Change compared to the month right before"
-                className={`inline-flex items-center gap-0.5 text-xs font-mono font-medium tabular-nums ${
+                className={`inline-flex items-center gap-0.5 text-xs font-mono font-medium tabular-nums whitespace-nowrap shrink-0 ${
                   totals.latest.revenueChangePct >= 0
                     ? 'text-emerald-700'
                     : 'text-red-600'
                 }`}
               >
                 {totals.latest.revenueChangePct >= 0 ? (
-                  <ArrowUpRight className="w-3.5 h-3.5" />
+                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
                 ) : (
-                  <ArrowDownRight className="w-3.5 h-3.5" />
+                  <ArrowDownRight className="w-3.5 h-3.5 shrink-0" />
                 )}
                 {totals.latest.revenueChangePct >= 0 ? '+' : ''}
                 {totals.latest.revenueChangePct.toFixed(1)}% vs last mo
@@ -514,33 +518,69 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <div className="text-xs font-medium text-slate-500">
-            Publishers Active (
-            {totals.latest?.monthLabel || 'Latest Month'})
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => setIsActiveModalOpen(true)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setIsActiveModalOpen(true);
+            }
+          }}
+          title="Click to see full list and details of active publishers"
+          className="bg-white border border-slate-200 hover:border-blue-300 focus:outline-none focus:ring-2 focus:ring-blue-500/30 rounded-xl p-5 transition-colors group cursor-pointer"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-medium text-slate-500 group-hover:text-blue-700 transition-colors">
+              Publishers Active (
+              {totals.latest?.monthLabel || 'Latest Month'})
+            </div>
+            <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-blue-700 transition-colors shrink-0" />
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
               {totals.latest ? formatInt(totals.latest.publishersWithSales) : '0'}
             </span>
-            <span className="text-xs font-mono text-slate-500 tabular-nums">
+            <span className="text-xs font-mono text-slate-500 tabular-nums whitespace-nowrap">
               of {totals.latest ? formatInt(totals.latest.publishersListed) : '0'} listed
             </span>
           </div>
           <div className="mt-2 text-xs text-slate-500">
             {hasPublisherTabs ? (
               <span>
-                <strong className="font-mono text-red-600">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onJumpToSegment('dropped');
+                  }}
+                  className="font-mono font-semibold text-red-600 hover:underline cursor-pointer"
+                >
                   {segments.dropped.length} dropped
-                </strong>{' '}
+                </button>{' '}
                 ·{' '}
-                <strong className="font-mono text-emerald-700">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onJumpToSegment('rising');
+                  }}
+                  className="font-mono font-semibold text-emerald-700 hover:underline cursor-pointer"
+                >
                   {segments.rising.length} rising
-                </strong>{' '}
+                </button>{' '}
                 ·{' '}
-                <strong className="font-mono text-amber-700">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onJumpToSegment('high_clicks');
+                  }}
+                  className="font-mono font-semibold text-amber-700 hover:underline cursor-pointer"
+                >
                   {segments.highClicks.length} high-click
-                </strong>
+                </button>
               </span>
             ) : (
               <span>
@@ -552,6 +592,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 <span>{sheets.length} sheet(s)</span>
               </span>
             )}
+          </div>
+          <div className="mt-1.5 text-[11px] font-medium text-blue-700 opacity-85 group-hover:opacity-100">
+            Click for active publisher details →
           </div>
         </div>
       </div>
@@ -748,7 +791,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       {/* Main Chart + Inspecting Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Monthly Revenue Trend Chart */}
-        <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-5">
+        <div className="lg:col-span-2 min-w-0 bg-white border border-slate-200 rounded-xl p-5 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
             <div>
               <h3 className="text-base font-semibold text-slate-900">
@@ -777,33 +820,34 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
           ) : (
             <div className="pt-6">
-              <div className="h-56 flex items-end gap-2 sm:gap-4 px-1">
-                {aggregatedMonths.map((m) => {
-                  const totalPct = (m.totalRevenue / maxChartRevenue) * 100;
-                  const newPct =
-                    m.totalRevenue > 0
-                      ? (m.newPublishersRevenue / m.totalRevenue) * totalPct
-                      : 0;
-                  const oldPct = Math.max(0, totalPct - newPct);
-                  const isHovered = hoveredMonth?.monthKey === m.monthKey;
-                  const isSelected = selectedMonth === m.monthKey;
+              <div className="overflow-x-auto pb-2">
+                <div className="h-56 flex items-end gap-2 sm:gap-3 px-1 min-w-full w-max">
+                  {aggregatedMonths.map((m) => {
+                    const totalPct = (m.totalRevenue / maxChartRevenue) * 100;
+                    const newPct =
+                      m.totalRevenue > 0
+                        ? (m.newPublishersRevenue / m.totalRevenue) * totalPct
+                        : 0;
+                    const oldPct = Math.max(0, totalPct - newPct);
+                    const isHovered = hoveredMonth?.monthKey === m.monthKey;
+                    const isSelected = selectedMonth === m.monthKey;
 
-                  return (
-                    <div
-                      key={m.monthKey}
-                      onMouseEnter={() => setHoveredMonthKey(m.monthKey)}
-                      onMouseLeave={() => setHoveredMonthKey(null)}
-                      onClick={() =>
-                        onChangeMonth(
-                          selectedMonth === m.monthKey ? 'all' : m.monthKey
-                        )
-                      }
-                      title="Click to filter dashboard to this month"
-                      className="flex-1 flex flex-col items-center h-full justify-end group cursor-pointer"
-                    >
-                      <div className="text-[11px] font-mono tabular-nums text-slate-600 mb-1.5 whitespace-nowrap">
-                        {formatCurrency(m.totalRevenue, currency, true)}
-                      </div>
+                    return (
+                      <div
+                        key={m.monthKey}
+                        onMouseEnter={() => setHoveredMonthKey(m.monthKey)}
+                        onMouseLeave={() => setHoveredMonthKey(null)}
+                        onClick={() =>
+                          onChangeMonth(
+                            selectedMonth === m.monthKey ? 'all' : m.monthKey
+                          )
+                        }
+                        title="Click to filter dashboard to this month"
+                        className="flex-1 min-w-[46px] flex flex-col items-center h-full justify-end group cursor-pointer"
+                      >
+                        <div className="text-[11px] font-mono tabular-nums text-slate-600 mb-1.5 whitespace-nowrap">
+                          {formatCurrency(m.totalRevenue, currency, true)}
+                        </div>
                       <div
                         className={`w-full max-w-[52px] rounded-t-md overflow-hidden flex flex-col justify-end transition-opacity ${
                           isSelected
@@ -847,9 +891,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                           ? 'Base'
                           : `${m.revenueChangePct >= 0 ? '+' : ''}${m.revenueChangePct.toFixed(1)}%`}
                       </div>
-                    </div>
-                  );
-                })}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Selected/Hovered Month Detail Strip */}
@@ -898,7 +943,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
 
         {/* Immediate Outreach Candidates Preview */}
-        <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col">
+        <div className="min-w-0 bg-white border border-slate-200 rounded-xl p-5 flex flex-col">
           <div className="flex items-center justify-between pb-4 border-b border-slate-100">
             <div>
               <h3 className="text-base font-semibold text-slate-900">
@@ -1232,6 +1277,23 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           </table>
         </div>
       </div>
+
+      <ActivePublishersModal
+        isOpen={isActiveModalOpen}
+        onClose={() => setIsActiveModalOpen(false)}
+        monthKey={totals.latest?.monthKey || ''}
+        monthLabel={totals.latest?.monthLabel || 'Latest Month'}
+        prevMonthKey={totals.prev?.monthKey || null}
+        prevMonthLabel={totals.prev?.monthLabel || null}
+        summaryActiveCount={totals.latest?.publishersWithSales ?? 0}
+        summaryListedCount={totals.latest?.publishersListed ?? 0}
+        sheets={sheets}
+        insights={insights}
+        fxRates={fxRates}
+        customEmails={customEmails}
+        onInspectPublisher={onInspectPublisher}
+        onOpenOutreach={onOpenOutreach}
+      />
     </div>
   );
 };

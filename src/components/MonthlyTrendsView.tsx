@@ -1,7 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Download, Search, X } from 'lucide-react';
 import { FxRatesConfig, LinkedSheet, MonthlySummaryRow } from '../types/affiliate';
 import { formatCurrency, formatInt } from '../utils/analyzer';
+import {
+  compareNullableNumber,
+  compareNullableString,
+  formatDisplayDate,
+  parseDateToTimestamp,
+  parseMonthToKey,
+} from '../utils/dateFormat';
 import { DEFAULT_FX_RATES, getRateToUsd } from './UsdSummaryView';
 import {
   MonthlyNewPublishersGroup,
@@ -112,6 +119,18 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
   // All aggregated money on this page is USD (see aggregateSummary).
   const currency = '$';
   const [joinMonthFilter, setJoinMonthFilter] = useState<string>('all');
+  const [joinSearch, setJoinSearch] = useState<string>('');
+  const [joinSortField, setJoinSortField] = useState<
+    | 'publisherName'
+    | 'joinDate'
+    | 'joiningMonthKey'
+    | 'networkRegion'
+    | 'joiningMonthRevenue'
+    | 'totalRevenue'
+    | 'totalClicks'
+    | null
+  >(null);
+  const [joinSortDir, setJoinSortDir] = useState<'asc' | 'desc'>('desc');
 
   const rows = useMemo(
     () => aggregateSummary(sheets, fxRates),
@@ -295,13 +314,122 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
     return 'all';
   }, [joinedPublishersData, selectedMonth, joinMonthFilter]);
 
+  const toggleJoinSort = (
+    field:
+      | 'publisherName'
+      | 'joinDate'
+      | 'joiningMonthKey'
+      | 'networkRegion'
+      | 'joiningMonthRevenue'
+      | 'totalRevenue'
+      | 'totalClicks'
+  ) => {
+    if (joinSortField !== field) {
+      setJoinSortField(field);
+      setJoinSortDir(
+        field === 'publisherName' || field === 'networkRegion' ? 'asc' : 'desc'
+      );
+    } else if (
+      (field === 'publisherName' || field === 'networkRegion') &&
+      joinSortDir === 'asc'
+    ) {
+      setJoinSortDir('desc');
+    } else if (
+      field !== 'publisherName' &&
+      field !== 'networkRegion' &&
+      joinSortDir === 'desc'
+    ) {
+      setJoinSortDir('asc');
+    } else {
+      setJoinSortField(null);
+    }
+  };
+
+  const renderJoinSortIcon = (
+    field:
+      | 'publisherName'
+      | 'joinDate'
+      | 'joiningMonthKey'
+      | 'networkRegion'
+      | 'joiningMonthRevenue'
+      | 'totalRevenue'
+      | 'totalClicks'
+  ) => {
+    if (joinSortField !== field) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-400" />;
+    }
+    return joinSortDir === 'desc' ? (
+      <ArrowDown className="w-3 h-3 text-blue-700" />
+    ) : (
+      <ArrowUp className="w-3 h-3 text-blue-700" />
+    );
+  };
+
   const displayedJoinedPublishers = useMemo(() => {
     if (!joinedPublishersData) return [];
-    if (effectiveJoinMonth === 'all') return joinedPublishersData.allJoined;
-    return joinedPublishersData.allJoined.filter(
-      (p) => p.joiningMonthKey === effectiveJoinMonth
-    );
-  }, [joinedPublishersData, effectiveJoinMonth]);
+    const q = joinSearch.trim().toLowerCase();
+    let list =
+      effectiveJoinMonth === 'all'
+        ? joinedPublishersData.allJoined
+        : joinedPublishersData.allJoined.filter(
+            (p) => p.joiningMonthKey === effectiveJoinMonth
+          );
+    if (q) {
+      list = list.filter(
+        (p) =>
+          p.publisherName.toLowerCase().includes(q) ||
+          (p.publisherId && p.publisherId.toLowerCase().includes(q)) ||
+          (p.joinDate && p.joinDate.toLowerCase().includes(q)) ||
+          p.joiningMonthLabel.toLowerCase().includes(q) ||
+          p.network.toLowerCase().includes(q) ||
+          p.region.toLowerCase().includes(q)
+      );
+    }
+    if (!joinSortField) return list;
+    return [...list].sort((a, b) => {
+      let cmp = 0;
+      if (joinSortField === 'publisherName') {
+        cmp = compareNullableString(a.publisherName, b.publisherName, joinSortDir);
+      } else if (joinSortField === 'networkRegion') {
+        cmp = compareNullableString(
+          `${a.network} ${a.region}`,
+          `${b.network} ${b.region}`,
+          joinSortDir
+        );
+      } else if (joinSortField === 'joinDate') {
+        cmp = compareNullableNumber(
+          parseDateToTimestamp(a.joinDate, a.joiningMonthKey),
+          parseDateToTimestamp(b.joinDate, b.joiningMonthKey),
+          joinSortDir
+        );
+      } else if (joinSortField === 'joiningMonthKey') {
+        cmp = compareNullableString(
+          a.joiningMonthKey || parseMonthToKey(a.joinDate || a.joiningMonthLabel),
+          b.joiningMonthKey || parseMonthToKey(b.joinDate || b.joiningMonthLabel),
+          joinSortDir
+        );
+        if (cmp === 0) {
+          cmp = compareNullableNumber(
+            parseDateToTimestamp(a.joinDate, a.joiningMonthKey),
+            parseDateToTimestamp(b.joinDate, b.joiningMonthKey),
+            joinSortDir
+          );
+        }
+      } else if (joinSortField === 'joiningMonthRevenue') {
+        cmp = compareNullableNumber(
+          a.joiningMonthRevenue,
+          b.joiningMonthRevenue,
+          joinSortDir
+        );
+      } else if (joinSortField === 'totalRevenue') {
+        cmp = compareNullableNumber(a.totalRevenue, b.totalRevenue, joinSortDir);
+      } else if (joinSortField === 'totalClicks') {
+        cmp = compareNullableNumber(a.totalClicks, b.totalClicks, joinSortDir);
+      }
+      if (cmp !== 0) return cmp;
+      return compareNullableString(a.publisherName, b.publisherName, 'asc');
+    });
+  }, [joinedPublishersData, effectiveJoinMonth, joinSearch, joinSortField, joinSortDir]);
 
   const handleExportJoinedCsv = () => {
     if (!joinedPublishersData || displayedJoinedPublishers.length === 0) return;
@@ -591,7 +719,27 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
                   sheet&apos;s Date of Joining column
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={joinSearch}
+                    onChange={(e) => setJoinSearch(e.target.value)}
+                    placeholder="Search name, ID, region..."
+                    className="h-8 pl-8 pr-6 w-44 sm:w-52 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:ring-2 focus:ring-blue-600"
+                  />
+                  {joinSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setJoinSearch('')}
+                      aria-label="Clear search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
                 <span className="text-xs font-mono tabular-nums text-slate-700 font-medium">
                   {formatInt(displayedJoinedPublishers.length)} publisher(s)
                 </span>
@@ -648,14 +796,156 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2.5 px-4">Publisher Name</th>
-                  <th className="py-2.5 px-3">Publisher ID</th>
-                  <th className="py-2.5 px-3">Date of Joining</th>
-                  <th className="py-2.5 px-3">Joining Month</th>
-                  <th className="py-2.5 px-3">Network &amp; Region</th>
-                  <th className="py-2.5 px-3 text-right">Joining Mo Sales</th>
-                  <th className="py-2.5 px-3 text-right">Total Sales</th>
-                  <th className="py-2.5 px-4 text-right">Clicks</th>
+                  <th
+                    className="py-2.5 px-4 whitespace-nowrap"
+                    aria-sort={
+                      joinSortField === 'publisherName'
+                        ? joinSortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleJoinSort('publisherName')}
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                        joinSortField === 'publisherName' ? 'text-blue-700' : ''
+                      }`}
+                    >
+                      Publisher Name
+                      {renderJoinSortIcon('publisherName')}
+                    </button>
+                  </th>
+                  <th className="py-2.5 px-3 whitespace-nowrap">Publisher ID</th>
+                  <th
+                    className="py-2.5 px-3 whitespace-nowrap"
+                    aria-sort={
+                      joinSortField === 'joinDate'
+                        ? joinSortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleJoinSort('joinDate')}
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                        joinSortField === 'joinDate' ? 'text-blue-700' : ''
+                      }`}
+                    >
+                      Date of Joining
+                      {renderJoinSortIcon('joinDate')}
+                    </button>
+                  </th>
+                  <th
+                    className="py-2.5 px-3 whitespace-nowrap"
+                    aria-sort={
+                      joinSortField === 'joiningMonthKey'
+                        ? joinSortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleJoinSort('joiningMonthKey')}
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                        joinSortField === 'joiningMonthKey' ? 'text-blue-700' : ''
+                      }`}
+                    >
+                      Joining Month
+                      {renderJoinSortIcon('joiningMonthKey')}
+                    </button>
+                  </th>
+                  <th
+                    className="py-2.5 px-3 whitespace-nowrap"
+                    aria-sort={
+                      joinSortField === 'networkRegion'
+                        ? joinSortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleJoinSort('networkRegion')}
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                        joinSortField === 'networkRegion' ? 'text-blue-700' : ''
+                      }`}
+                    >
+                      Network &amp; Region
+                      {renderJoinSortIcon('networkRegion')}
+                    </button>
+                  </th>
+                  <th
+                    className="py-2.5 px-3 text-right whitespace-nowrap"
+                    aria-sort={
+                      joinSortField === 'joiningMonthRevenue'
+                        ? joinSortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleJoinSort('joiningMonthRevenue')}
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                        joinSortField === 'joiningMonthRevenue'
+                          ? 'text-blue-700'
+                          : ''
+                      }`}
+                    >
+                      Joining Mo Sales
+                      {renderJoinSortIcon('joiningMonthRevenue')}
+                    </button>
+                  </th>
+                  <th
+                    className="py-2.5 px-3 text-right whitespace-nowrap"
+                    aria-sort={
+                      joinSortField === 'totalRevenue'
+                        ? joinSortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleJoinSort('totalRevenue')}
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                        joinSortField === 'totalRevenue' ? 'text-blue-700' : ''
+                      }`}
+                    >
+                      Total Sales
+                      {renderJoinSortIcon('totalRevenue')}
+                    </button>
+                  </th>
+                  <th
+                    className="py-2.5 px-4 text-right whitespace-nowrap"
+                    aria-sort={
+                      joinSortField === 'totalClicks'
+                        ? joinSortDir === 'asc'
+                          ? 'ascending'
+                          : 'descending'
+                        : 'none'
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleJoinSort('totalClicks')}
+                      className={`inline-flex items-center gap-1 hover:text-slate-900 cursor-pointer whitespace-nowrap ${
+                        joinSortField === 'totalClicks' ? 'text-blue-700' : ''
+                      }`}
+                    >
+                      Clicks
+                      {renderJoinSortIcon('totalClicks')}
+                    </button>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
@@ -679,8 +969,11 @@ export const MonthlyTrendsView: React.FC<MonthlyTrendsViewProps> = ({
                       <td className="py-2.5 px-3 font-mono tabular-nums text-slate-700 whitespace-nowrap">
                         {pub.publisherId || '—'}
                       </td>
-                      <td className="py-2.5 px-3 font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                        {pub.joinDate || pub.joiningMonthLabel}
+                      <td
+                        className="py-2.5 px-3 font-mono tabular-nums text-slate-700 whitespace-nowrap"
+                        title={pub.joinDate || pub.joiningMonthLabel}
+                      >
+                        {formatDisplayDate(pub.joinDate, pub.joiningMonthLabel)}
                       </td>
                       <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
                         {pub.joiningMonthLabel}

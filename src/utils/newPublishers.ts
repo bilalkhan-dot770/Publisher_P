@@ -1,5 +1,6 @@
 import { parseJoinDateMonth } from '../services/sheetsApi';
 import { LinkedSheet, PublisherInsight } from '../types/affiliate';
+import { compareNullableNumber, parseDateToTimestamp } from './dateFormat';
 
 export interface NewJoinedPublisher {
   uid: string;
@@ -32,6 +33,96 @@ export interface MonthlyNewPublishersGroup {
   publishers: NewJoinedPublisher[];
 }
 
+function normId(raw?: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  return (s.replace(/^0+/, '') || s).toLowerCase();
+}
+
+function normName(raw?: string): string {
+  return (raw || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function nameQualityScore(name: string): number {
+  const trimmed = name.trim();
+  if (!trimmed) return -100;
+  let score = 0;
+  if (/^#(ERROR|REF|N\/A|VALUE|NAME)\b/i.test(trimmed)) score -= 50;
+  // Penalize classic UTF-8 mojibake sequences like Ã§, Ãœ, ÄŒ, â€
+  if (/[ÃÂÄ][\u0080-\u00FF]|â€/.test(trimmed)) score -= 20;
+  if (trimmed.includes('\uFFFD')) score -= 25;
+  return score;
+}
+
+function pickBetterName(existing: string, incoming: string): string {
+  const sA = nameQualityScore(existing);
+  const sB = nameQualityScore(incoming);
+  if (sB > sA) return incoming;
+  if (sA > sB) return existing;
+  return existing.length >= incoming.length ? existing : incoming;
+}
+
+function pickBetterJoinDate(
+  existing?: string,
+  incoming?: string
+): string | undefined {
+  if (!existing) return incoming;
+  if (!incoming) return existing;
+  // Prefer 4-digit year format (e.g. 12-Nov-2026) over 2-digit year (12-Nov-26)
+  const existingHas4 = /\b\d{4}\b/.test(existing);
+  const incomingHas4 = /\b\d{4}\b/.test(incoming);
+  if (incomingHas4 && !existingHas4) return incoming;
+  if (existingHas4 && !incomingHas4) return existing;
+  return existing;
+}
+
+function upsertJoined(
+  seenPerSheet: Map<string, NewJoinedPublisher>,
+  key: string,
+  candidate: NewJoinedPublisher
+): void {
+  const existing = seenPerSheet.get(key);
+  if (!existing) {
+    seenPerSheet.set(key, candidate);
+    return;
+  }
+  existing.publisherName = pickBetterName(
+    existing.publisherName,
+    candidate.publisherName
+  );
+  if (!existing.publisherId && candidate.publisherId) {
+    existing.publisherId = candidate.publisherId;
+  }
+  existing.joinDate = pickBetterJoinDate(existing.joinDate, candidate.joinDate);
+  if (!existing.email && candidate.email) existing.email = candidate.email;
+  if (!existing.country && candidate.country) {
+    existing.country = candidate.country;
+  }
+  if (!existing.mediaType && candidate.mediaType) {
+    existing.mediaType = candidate.mediaType;
+  }
+  if (candidate.joiningMonthRevenue > existing.joiningMonthRevenue) {
+    existing.joiningMonthRevenue = candidate.joiningMonthRevenue;
+  }
+  if (candidate.joiningMonthClicks > existing.joiningMonthClicks) {
+    existing.joiningMonthClicks = candidate.joiningMonthClicks;
+  }
+  if (candidate.totalRevenue > existing.totalRevenue) {
+    existing.totalRevenue = candidate.totalRevenue;
+  }
+  if (candidate.totalClicks > existing.totalClicks) {
+    existing.totalClicks = candidate.totalClicks;
+  }
+  if (!existing.insight && candidate.insight) {
+    existing.insight = candidate.insight;
+  }
+  // Keep latest valid joiningMonthKey if existing was empty
+  if (!existing.joiningMonthKey && candidate.joiningMonthKey) {
+    existing.joiningMonthKey = candidate.joiningMonthKey;
+    existing.joiningMonthLabel = candidate.joiningMonthLabel;
+  }
+}
+
 export function buildNewJoinedPublishers(
   sheets: LinkedSheet[],
   insights: PublisherInsight[],
@@ -51,16 +142,10 @@ export function buildNewJoinedPublishers(
   const q = (options?.searchQuery || '').trim().toLowerCase();
 
   // Map insights per sheet by normalized name and normalized publisherId for quick enrichment
-  const normId = (raw?: string) => {
-    const s = (raw || '').trim();
-    if (!s) return '';
-    return (s.replace(/^0+/, '') || s).toLowerCase();
-  };
   const insightBySheetAndName = new Map<string, PublisherInsight>();
   const insightBySheetAndId = new Map<string, PublisherInsight>();
   for (const ins of insights) {
-    const normName = ins.publisherName.toLowerCase().replace(/\s+/g, ' ').trim();
-    insightBySheetAndName.set(`${ins.sheetId}::${normName}`, ins);
+    insightBySheetAndName.set(`${ins.sheetId}::${normName(ins.publisherName)}`, ins);
     const idKey = normId(ins.publisherId);
     if (idKey) {
       insightBySheetAndId.set(`${ins.sheetId}::${idKey}`, ins);
@@ -72,31 +157,35 @@ export function buildNewJoinedPublishers(
   for (const sheet of sheets) {
     const cur = sheet.currency || '$';
 
-    // Pre-aggregate sheet publisherRows by normalized name so even directory-only sheets get sales/clicks if present
-    const monthlyByPub = new Map<
-      string,
-      {
-        totalRev: number;
-        totalClicks: number;
-        byMonth: Map<string, { rev: number; clicks: number }>;
-        firstNewMonth?: { monthKey: string; monthLabel: string };
-        publisherId?: string;
-        joinDate?: string;
-        email?: string;
-        country?: string;
-        mediaType?: string;
-        publisherName: string;
-      }
-    >();
+    // Pre-aggregate sheet publisherRows by both normalized ID and normalized name
+    type MonthlyAgg = {
+      totalRev: number;
+      totalClicks: number;
+      byMonth: Map<string, { rev: number; clicks: number }>;
+      firstNewMonth?: { monthKey: string; monthLabel: string };
+      publisherId?: string;
+      joinDate?: string;
+      email?: string;
+      country?: string;
+      mediaType?: string;
+      publisherName: string;
+    };
+    const monthlyByPub = new Map<string, MonthlyAgg>();
+    const monthlyById = new Map<string, MonthlyAgg>();
 
     for (const r of sheet.publisherRows) {
-      const norm = r.publisherName.toLowerCase().replace(/\s+/g, ' ').trim();
-      const entry = monthlyByPub.get(norm) || {
+      const nName = normName(r.publisherName);
+      const idKey = normId(r.publisherId);
+      const aggKey = idKey ? `id::${idKey}` : `name::${nName}`;
+      const existing =
+        (idKey ? monthlyById.get(idKey) : undefined) || monthlyByPub.get(nName);
+      const entry: MonthlyAgg = existing || {
         totalRev: 0,
         totalClicks: 0,
         byMonth: new Map<string, { rev: number; clicks: number }>(),
         publisherName: r.publisherName,
       };
+      entry.publisherName = pickBetterName(entry.publisherName, r.publisherName);
       entry.totalRev += r.revenue;
       entry.totalClicks += r.clicks;
       const mCur = entry.byMonth.get(r.monthKey) || { rev: 0, clicks: 0 };
@@ -105,7 +194,7 @@ export function buildNewJoinedPublishers(
       entry.byMonth.set(r.monthKey, mCur);
 
       if (!entry.publisherId && r.publisherId) entry.publisherId = r.publisherId;
-      if (!entry.joinDate && r.joinDate) entry.joinDate = r.joinDate;
+      entry.joinDate = pickBetterJoinDate(entry.joinDate, r.joinDate);
       if (!entry.email && r.email) entry.email = r.email;
       if (!entry.country && r.country) entry.country = r.country;
       if (!entry.mediaType && r.mediaType) entry.mediaType = r.mediaType;
@@ -115,13 +204,20 @@ export function buildNewJoinedPublishers(
           monthLabel: r.monthLabel,
         };
       }
-      monthlyByPub.set(norm, entry);
+      monthlyByPub.set(aggKey, entry);
+      if (nName && !monthlyByPub.has(`name::${nName}`)) {
+        monthlyByPub.set(`name::${nName}`, entry);
+      }
+      if (idKey) monthlyById.set(idKey, entry);
     }
 
     // 1. Primary source: directoryPublishers (includes all publishers with Date of Joining even if 0 sales yet)
     for (const dir of sheet.directoryPublishers || []) {
-      const norm = dir.publisherName.toLowerCase().replace(/\s+/g, ' ').trim();
-      const act = monthlyByPub.get(norm);
+      const nName = normName(dir.publisherName);
+      const dirIdKey = normId(dir.publisherId);
+      const act =
+        (dirIdKey ? monthlyById.get(dirIdKey) : undefined) ||
+        monthlyByPub.get(`name::${nName}`);
       const parsedJoin =
         dir.joiningMonthKey && dir.joiningMonthLabel
           ? { monthKey: dir.joiningMonthKey, monthLabel: dir.joiningMonthLabel }
@@ -135,13 +231,17 @@ export function buildNewJoinedPublishers(
       const pubIdKey = normId(pubId);
       const ins =
         (pubIdKey ? insightBySheetAndId.get(`${sheet.id}::${pubIdKey}`) : undefined) ||
-        insightBySheetAndName.get(`${sheet.id}::${norm}`);
+        insightBySheetAndName.get(`${sheet.id}::${nName}`);
 
       const joinMonthMetrics = act?.byMonth.get(parsedJoin.monthKey);
-      const uniqueKey = `${sheet.id}::${norm}`;
+      // Deduplicate by publisherId inside the sheet first to avoid mojibake/encoding duplicates
+      // and prevent duplicate React keys during sorting!
+      const uniqueKey = pubIdKey
+        ? `${sheet.id}::id::${pubIdKey}`
+        : `${sheet.id}::name::${nName}`;
 
-      seenPerSheet.set(uniqueKey, {
-        uid: ins?.uid || `${sheet.id}::dir::${pubId || norm}`,
+      upsertJoined(seenPerSheet, uniqueKey, {
+        uid: ins?.uid || `${sheet.id}::dir::${pubIdKey || nName}`,
         sheetId: sheet.id,
         sheetName: sheet.name,
         network: sheet.network,
@@ -164,24 +264,31 @@ export function buildNewJoinedPublishers(
     }
 
     // 2. Fallback / supplement: monthly publisherRows (covers cached sheets before re-sync or tabs with inline joinDate)
-    for (const [norm, act] of monthlyByPub.entries()) {
-      const uniqueKey = `${sheet.id}::${norm}`;
+    for (const [aggKey, act] of monthlyByPub.entries()) {
+      if (aggKey.startsWith('name::') && normId(act.publisherId)) {
+        // Already tracked under id:: key
+        continue;
+      }
+      const nName = normName(act.publisherName);
+      const actIdKey = normId(act.publisherId);
+      const uniqueKey = actIdKey
+        ? `${sheet.id}::id::${actIdKey}`
+        : `${sheet.id}::name::${nName}`;
       if (seenPerSheet.has(uniqueKey)) continue;
 
       const parsedJoin =
         parseJoinDateMonth(act.joinDate) || act.firstNewMonth || null;
       if (!parsedJoin) continue;
 
-      const actIdKey = normId(act.publisherId);
       const ins =
         (actIdKey
           ? insightBySheetAndId.get(`${sheet.id}::${actIdKey}`)
-          : undefined) || insightBySheetAndName.get(`${sheet.id}::${norm}`);
+          : undefined) || insightBySheetAndName.get(`${sheet.id}::${nName}`);
 
       const joinMonthMetrics = act.byMonth.get(parsedJoin.monthKey);
 
-      seenPerSheet.set(uniqueKey, {
-        uid: ins?.uid || `${sheet.id}::pub::${act.publisherId || norm}`,
+      upsertJoined(seenPerSheet, uniqueKey, {
+        uid: ins?.uid || `${sheet.id}::pub::${actIdKey || nName}`,
         sheetId: sheet.id,
         sheetName: sheet.name,
         network: sheet.network,
@@ -204,8 +311,24 @@ export function buildNewJoinedPublishers(
     }
   }
 
+  // Guarantee unique uids across the entire returned list so React sorting never scrambles DOM rows
+  const usedUids = new Set<string>();
+  const dedupedList: NewJoinedPublisher[] = [];
+  for (const [key, item] of seenPerSheet.entries()) {
+    let uid = item.uid;
+    if (usedUids.has(uid)) {
+      uid = `${item.uid}::${key}`;
+    }
+    let suffix = 1;
+    while (usedUids.has(uid)) {
+      uid = `${item.uid}::${suffix++}`;
+    }
+    usedUids.add(uid);
+    dedupedList.push(uid === item.uid ? item : { ...item, uid });
+  }
+
   // Filter by activeMonthKeys and searchQuery
-  const allJoined = Array.from(seenPerSheet.values())
+  const allJoined = dedupedList
     .filter((p) => {
       if (activeSet && !activeSet.has(p.joiningMonthKey)) {
         return false;
@@ -218,12 +341,20 @@ export function buildNewJoinedPublishers(
         (p.joinDate && p.joinDate.toLowerCase().includes(q)) ||
         p.joiningMonthLabel.toLowerCase().includes(q) ||
         p.network.toLowerCase().includes(q) ||
-        p.region.toLowerCase().includes(q)
+        p.region.toLowerCase().includes(q) ||
+        (p.mediaType && p.mediaType.toLowerCase().includes(q)) ||
+        (p.country && p.country.toLowerCase().includes(q))
       );
     })
     .sort((a, b) => {
       const mCmp = b.joiningMonthKey.localeCompare(a.joiningMonthKey);
       if (mCmp !== 0) return mCmp;
+      const dCmp = compareNullableNumber(
+        parseDateToTimestamp(a.joinDate, a.joiningMonthKey),
+        parseDateToTimestamp(b.joinDate, b.joiningMonthKey),
+        'desc'
+      );
+      if (dCmp !== 0) return dCmp;
       if (b.totalRevenue !== a.totalRevenue) {
         return b.totalRevenue - a.totalRevenue;
       }
