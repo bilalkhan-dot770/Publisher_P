@@ -35,6 +35,7 @@ interface RevenueViewProps {
 }
 
 type RevenueTab = 'monthly' | 'sheets' | 'regions' | 'publishers';
+type MonthlyViewMode = 'trend' | 'sheet_matrix';
 type EntityFilter = 'all' | 'up' | 'down' | 'no_data';
 type PublisherFilter =
   | 'all_active'
@@ -151,6 +152,8 @@ interface OverallMonthRow {
   monthKey: string;
   monthLabel: string;
   totalUsd: number;
+  nativeTotal: number | null;
+  nativeCurrency: string | null;
   commissionUsd: number;
   clicks: number;
   orders: number;
@@ -296,6 +299,8 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
   onOpenAddSheet,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<RevenueTab>('monthly');
+  const [monthlyViewMode, setMonthlyViewMode] =
+    useState<MonthlyViewMode>('trend');
   const [selectedMonthKey, setSelectedMonthKey] = useState<string>('');
   const [compareMonthKey, setCompareMonthKey] = useState<string>('');
   const [filterMonthKeys, setFilterMonthKeys] = useState<string[]>([]);
@@ -355,6 +360,42 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
 
   const { availableMonths, bySheet: sheetMonthMaps, monthLabels } =
     sheetMonthlyData;
+
+  // Global Region / Sheet scope inside Monthly Revenue (drives KPIs, bar chart, monthly table, matrix, By Sheet, By Region & Export)
+  const scopedSheets = useMemo(() => {
+    return sheets.filter((s) => {
+      if (
+        selectedRegionScope !== 'all' &&
+        (s.region || 'Global') !== selectedRegionScope
+      ) {
+        return false;
+      }
+      if (selectedSheetScope !== 'all' && s.id !== selectedSheetScope) {
+        return false;
+      }
+      return true;
+    });
+  }, [sheets, selectedRegionScope, selectedSheetScope]);
+
+  const singleScopedSheet =
+    scopedSheets.length === 1 ? scopedSheets[0] : null;
+  const isScopeFiltered =
+    selectedRegionScope !== 'all' || selectedSheetScope !== 'all';
+
+  // Reset invalid sheet selection if parent region changed
+  useEffect(() => {
+    if (
+      selectedSheetScope !== 'all' &&
+      !sheets.some(
+        (s) =>
+          s.id === selectedSheetScope &&
+          (selectedRegionScope === 'all' ||
+            (s.region || 'Global') === selectedRegionScope)
+      )
+    ) {
+      setSelectedSheetScope('all');
+    }
+  }, [sheets, selectedRegionScope, selectedSheetScope]);
 
   // Initialize selected & compare months cleanly
   useEffect(() => {
@@ -472,12 +513,16 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
     applyMonthFilterSelection(next);
   };
 
-  // Overall Monthly totals across ALL sheets
+  // Overall Monthly totals across scopedSheets (All Sheets, Region, or a single Sheet!)
   const overallMonthlyRows = useMemo<OverallMonthRow[]>(() => {
     const rows: OverallMonthRow[] = [];
+    const targetSheets = scopedSheets;
+    const singleCur =
+      targetSheets.length === 1 ? targetSheets[0].currency : null;
     for (let i = 0; i < availableMonths.length; i++) {
       const { monthKey, monthLabel } = availableMonths[i];
       let totalUsd = 0;
+      let nativeTotal = 0;
       let commissionUsd = 0;
       let clicks = 0;
       let orders = 0;
@@ -488,13 +533,14 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
 
       const prevKey = i > 0 ? availableMonths[i - 1].monthKey : null;
 
-      for (const s of sheets) {
+      for (const s of targetSheets) {
         const rate = getRateToUsd(s.currency, fxRates);
         const sMap = sheetMonthMaps.get(s.id);
         const cur = sMap?.get(monthKey);
         const prev = prevKey ? sMap?.get(prevKey) : undefined;
         if (cur) {
           totalUsd += cur.revenue * rate;
+          nativeTotal += cur.revenue;
           commissionUsd += cur.commission * rate;
           clicks += cur.clicks;
           orders += cur.transactions;
@@ -527,6 +573,8 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
         monthKey,
         monthLabel,
         totalUsd,
+        nativeTotal: singleCur ? nativeTotal : null,
+        nativeCurrency: singleCur,
         commissionUsd,
         clicks,
         orders,
@@ -541,7 +589,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
       });
     }
     return rows;
-  }, [availableMonths, sheets, sheetMonthMaps, fxRates]);
+  }, [availableMonths, scopedSheets, sheetMonthMaps, fxRates]);
 
   // All publisher comparisons across ALL sheets for selectedMonthKey vs compareMonthKey
   const allPublisherRows = useMemo<PublisherComparisonRow[]>(() => {
@@ -888,7 +936,16 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
     let pubsNew = 0;
     let pubsStop = 0;
 
-    for (const s of sheetRows) {
+    const scopedIds = new Set(scopedSheets.map((s) => s.id));
+    const scopedSheetRows = sheetRows.filter((s) => scopedIds.has(s.sheetId));
+    const scopedRegionNames = new Set(
+      scopedSheets.map((s) => s.region || 'Global')
+    );
+    const scopedRegionRows = regionRows.filter((r) =>
+      scopedRegionNames.has(r.region)
+    );
+
+    for (const s of scopedSheetRows) {
       selectedUsd += s.selectedUsd;
       compareUsd += s.compareUsd;
       if (s.status === 'up' || s.status === 'new') sheetsUp += 1;
@@ -900,7 +957,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
       pubsStop += s.pubsStopped;
     }
 
-    for (const r of regionRows) {
+    for (const r of scopedRegionRows) {
       if (r.status === 'up' || r.status === 'new') regionsUp += 1;
       else if (r.status === 'down' || r.status === 'stopped') regionsDown += 1;
     }
@@ -923,14 +980,16 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
       pubsDec,
       pubsNew,
       pubsStop,
-      activeSheetsCount: sheetRows.filter((s) => s.hasSelectedData).length,
-      compareSheetsCount: sheetRows.filter((s) => s.hasCompareData).length,
+      activeSheetsCount: scopedSheetRows.filter((s) => s.hasSelectedData).length,
+      compareSheetsCount: scopedSheetRows.filter((s) => s.hasCompareData).length,
     };
-  }, [sheetRows, regionRows]);
+  }, [sheetRows, regionRows, scopedSheets]);
 
   // Sorted & filtered Sheet rows
   const filteredSheetRows = useMemo(() => {
+    const scopedIds = new Set(scopedSheets.map((s) => s.id));
     const filtered = sheetRows.filter((s) => {
+      if (!scopedIds.has(s.sheetId)) return false;
       if (sheetFilter === 'up') return s.status === 'up' || s.status === 'new';
       if (sheetFilter === 'down') return s.status === 'down' || s.status === 'stopped';
       if (sheetFilter === 'no_data') return s.status === 'no_data';
@@ -957,11 +1016,17 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
       if (diff !== 0) return diff * mult;
       return b.selectedUsd - a.selectedUsd;
     });
-  }, [sheetRows, sheetFilter, sheetSortField, sheetSortDir]);
+  }, [sheetRows, scopedSheets, sheetFilter, sheetSortField, sheetSortDir]);
 
   // Sorted & filtered Region rows
   const filteredRegionRows = useMemo(() => {
     const filtered = regionRows.filter((r) => {
+      if (
+        selectedRegionScope !== 'all' &&
+        r.region !== selectedRegionScope
+      ) {
+        return false;
+      }
       if (regionFilter === 'up') return r.status === 'up' || r.status === 'new';
       if (regionFilter === 'down') return r.status === 'down' || r.status === 'stopped';
       if (regionFilter === 'no_data') return r.status === 'no_data';
@@ -988,7 +1053,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
       if (diff !== 0) return diff * mult;
       return b.selectedUsd - a.selectedUsd;
     });
-  }, [regionRows, regionFilter, regionSortField, regionSortDir]);
+  }, [regionRows, selectedRegionScope, regionFilter, regionSortField, regionSortDir]);
 
   // Scoped Publisher rows (by selected Region / Sheet + has data in selected month)
   const scopedPublisherBase = useMemo(() => {
@@ -1340,7 +1405,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
     ];
     const smColTotals = new Array<number>(exportMonths.length).fill(0);
     let smGrandTotal = 0;
-    for (const s of sheets) {
+    for (const s of scopedSheets) {
       const rate = getRateToUsd(s.currency, fxRates);
       const sMap = sheetMonthMaps.get(s.id);
       let rowTotal = 0;
@@ -1361,7 +1426,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
       ]);
     }
     smAoa.push([
-      `TOTAL (${sheets.length} sheets)`,
+      `TOTAL (${scopedSheets.length} sheets)`,
       '',
       '',
       'USD',
@@ -1755,16 +1820,71 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
   const visibleMonthlyTotals = visibleMonthlyRows.reduce(
     (acc, m) => ({
       totalUsd: acc.totalUsd + m.totalUsd,
+      nativeTotal: acc.nativeTotal + (m.nativeTotal ?? 0),
       orders: acc.orders + m.orders,
       clicks: acc.clicks + m.clicks,
     }),
-    { totalUsd: 0, orders: 0, clicks: 0 }
+    { totalUsd: 0, nativeTotal: 0, orders: 0, clicks: 0 }
   );
 
   const maxMonthlyUsd = Math.max(
     1,
     ...visibleMonthlyRows.map((r) => r.totalUsd)
   );
+
+  // Matrix rows for Sheet-wise Monthly Progress view
+  const matrixMonthsDesc = [...visibleMonthlyRows].reverse();
+  const sheetMatrixRows = scopedSheets
+    .map((s) => {
+      const rate = getRateToUsd(s.currency, fxRates);
+      const sMap = sheetMonthMaps.get(s.id);
+      const cells = matrixMonthsDesc.map((m) => {
+        const fullIdx = availableMonths.findIndex(
+          (am) => am.monthKey === m.monthKey
+        );
+        const prevKey =
+          fullIdx > 0 ? availableMonths[fullIdx - 1].monthKey : null;
+        const cur = sMap?.get(m.monthKey);
+        const prev = prevKey ? sMap?.get(prevKey) : undefined;
+        const usd = cur ? cur.revenue * rate : 0;
+        const prevUsd = prev ? prev.revenue * rate : 0;
+        const momPct =
+          cur && prev && prev.revenue > 0
+            ? ((cur.revenue - prev.revenue) / prev.revenue) * 100
+            : null;
+        const status: 'up' | 'down' | 'flat' | 'new' | 'none' = !cur
+          ? 'none'
+          : !prev || prev.revenue <= 0
+            ? cur.revenue > 0
+              ? 'new'
+              : 'flat'
+            : usd - prevUsd > 0.01
+              ? 'up'
+              : usd - prevUsd < -0.01
+                ? 'down'
+                : 'flat';
+        return {
+          monthKey: m.monthKey,
+          hasData: Boolean(cur),
+          usd,
+          native: cur?.revenue ?? 0,
+          momPct,
+          status,
+        };
+      });
+      const totalUsd = cells.reduce((sum, c) => sum + c.usd, 0);
+      const totalNative = cells.reduce((sum, c) => sum + c.native, 0);
+      const latestActive = cells.find((c) => c.hasData) || null;
+      return {
+        sheet: s,
+        cells,
+        totalUsd,
+        totalNative,
+        latestStatus: latestActive?.status ?? 'none',
+        latestMomPct: latestActive?.momPct ?? null,
+      };
+    })
+    .sort((a, b) => b.totalUsd - a.totalUsd);
 
   return (
     <div className="space-y-5">
@@ -1978,6 +2098,82 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
               : 'Export (.xlsx)'}
           </button>
         </div>
+
+        {/* Sheet-wise & Region-wise Global Scope Filter Row */}
+        <div className="w-full pt-3 mt-1 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <label className="flex items-center gap-1.5 text-slate-600">
+              <span className="font-medium whitespace-nowrap">Region</span>
+              <select
+                aria-label="Filter by region"
+                value={selectedRegionScope}
+                onChange={(e) => {
+                  setSelectedRegionScope(e.target.value);
+                  setSelectedSheetScope('all');
+                }}
+                className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium cursor-pointer"
+              >
+                <option value="all">
+                  All Regions ({availableRegions.length})
+                </option>
+                {availableRegions.map((reg) => (
+                  <option key={reg} value={reg}>
+                    {reg}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex items-center gap-1.5 text-slate-600">
+              <span className="font-medium whitespace-nowrap">Sheet</span>
+              <select
+                aria-label="Filter by sheet"
+                value={selectedSheetScope}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setSelectedSheetScope(id);
+                  if (id !== 'all') {
+                    const found = sheets.find((s) => s.id === id);
+                    if (found) setSelectedRegionScope(found.region || 'all');
+                  }
+                }}
+                className="h-8 px-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-900 font-medium cursor-pointer max-w-[260px]"
+              >
+                <option value="all">
+                  All Sheets ({sheetsInSelectedRegion.length})
+                </option>
+                {sheetsInSelectedRegion.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.network} {s.region} — {s.name} ({s.currency})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {isScopeFiltered && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedRegionScope('all');
+                  setSelectedSheetScope('all');
+                }}
+                className="h-8 px-2.5 text-xs font-medium text-blue-700 hover:underline whitespace-nowrap cursor-pointer"
+              >
+                Show All Sheets
+              </button>
+            )}
+          </div>
+
+          <div className="text-[11px] text-slate-500">
+            Showing:{' '}
+            <strong className="text-slate-800">{activeScopeTitle}</strong>
+            {singleScopedSheet && singleScopedSheet.currency !== '$' && (
+              <span className="ml-1.5 text-slate-400">
+                (USD + {singleScopedSheet.currency})
+              </span>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* 4 Summary KPI Cards */}
@@ -2022,7 +2218,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
               {formatSignedUsd(kpiSummary.deltaUsd)}
             </span>{' '}
             <span className="font-sans">
-              vs {shortCompare} ({kpiSummary.activeSheetsCount}/{sheets.length} sheets)
+              vs {shortCompare} ({kpiSummary.activeSheetsCount}/{scopedSheets.length} sheets)
             </span>
           </div>
         </div>
@@ -2035,7 +2231,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
             {formatCurrency(kpiSummary.compareUsd, '$')}
           </div>
           <div className="mt-1.5 text-xs text-slate-500">
-            {kpiSummary.compareSheetsCount} of {sheets.length} sheets with data
+            {kpiSummary.compareSheetsCount} of {scopedSheets.length} sheets with data
           </div>
         </div>
 
@@ -2108,8 +2304,13 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
                 label: 'Overall Monthly',
                 count: visibleMonthlyRows.length,
               },
-              { id: 'sheets', label: 'By Sheet', count: sheetRows.length },
-              { id: 'regions', label: 'By Region', count: regionRows.length },
+              { id: 'sheets', label: 'By Sheet', count: scopedSheets.length },
+              {
+                id: 'regions',
+                label: 'By Region',
+                count:
+                  selectedRegionScope === 'all' ? regionRows.length : 1,
+              },
               {
                 id: 'publishers',
                 label: 'Publishers',
@@ -2148,15 +2349,19 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
       {/* TAB 1: OVERALL MONTHLY */}
       {activeSubTab === 'monthly' && (
         <div className="space-y-4">
-          {/* Interactive Monthly Bar Chart */}
+          {/* Interactive Monthly Bar Chart + Sheet-wise Matrix Toggle */}
           <div className="bg-white border border-slate-200 rounded-xl p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
-                  Total Monthly Revenue ({isDateFiltered ? monthFilterLabel : 'All Connected Sheets'}, USD)
+                  {monthlyViewMode === 'sheet_matrix'
+                    ? `Sheet-Wise Monthly Progress (${isDateFiltered ? monthFilterLabel : activeScopeTitle}, USD)`
+                    : `Monthly Revenue (${isScopeFiltered ? activeScopeTitle : isDateFiltered ? monthFilterLabel : 'All Connected Sheets'}, USD)`}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  {isDateFiltered ? (
+                  {monthlyViewMode === 'sheet_matrix' ? (
+                    'Click any sheet name to open its full month-by-month growth chart.'
+                  ) : isDateFiltered ? (
                     <>
                       Total for selected months:{' '}
                       <strong className="font-mono tabular-nums text-slate-800">
@@ -2176,14 +2381,186 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
                   )}
                 </p>
               </div>
-              <div className="flex items-center gap-4 text-[11px] text-slate-600">
-                <span>Selected: Blue</span>
-                <span>·</span>
-                <span className="text-emerald-700 font-medium">Up vs prev mo: Green</span>
-                <span>·</span>
-                <span className="text-red-600 font-medium">Down vs prev mo: Red</span>
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="inline-flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setMonthlyViewMode('trend')}
+                    className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                      monthlyViewMode === 'trend'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Total Trend
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMonthlyViewMode('sheet_matrix')}
+                    className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                      monthlyViewMode === 'sheet_matrix'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Sheet-wise Matrix ({scopedSheets.length})
+                  </button>
+                </div>
+                {monthlyViewMode === 'trend' && (
+                  <div className="hidden sm:flex items-center gap-3 text-[11px] text-slate-600">
+                    <span>Selected: Blue</span>
+                    <span>·</span>
+                    <span className="text-emerald-700 font-medium">Up: Green</span>
+                    <span>·</span>
+                    <span className="text-red-600 font-medium">Down: Red</span>
+                  </div>
+                )}
               </div>
             </div>
+
+            {monthlyViewMode === 'sheet_matrix' ? (
+              <div className="pt-3 overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                      <th className="py-2.5 px-3 sticky left-0 z-10 bg-slate-50 whitespace-nowrap min-w-[200px]">
+                        Sheet / Network
+                      </th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                        Total (USD)
+                      </th>
+                      <th className="py-2.5 px-3 text-center whitespace-nowrap">
+                        Latest Trend
+                      </th>
+                      {matrixMonthsDesc.map((m) => (
+                        <th
+                          key={m.monthKey}
+                          className={`py-2.5 px-3 text-right whitespace-nowrap font-mono ${
+                            m.monthKey === selectedMonthKey
+                              ? 'text-blue-700 bg-blue-50/70'
+                              : ''
+                          }`}
+                        >
+                          {shortMonthLabel(m.monthLabel).replace('20', "'")}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {sheetMatrixRows.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={3 + matrixMonthsDesc.length}
+                          className="py-10 text-center text-sm text-slate-500"
+                        >
+                          No sheets match the selected filter.
+                        </td>
+                      </tr>
+                    ) : (
+                      sheetMatrixRows.map((row) => (
+                        <tr
+                          key={row.sheet.id}
+                          className="hover:bg-slate-50 transition-colors"
+                        >
+                          <td className="py-2.5 px-3 sticky left-0 z-10 bg-white border-r border-slate-100">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedRegionScope(
+                                  row.sheet.region || 'all'
+                                );
+                                setSelectedSheetScope(row.sheet.id);
+                                setMonthlyViewMode('trend');
+                              }}
+                              className="text-left group cursor-pointer max-w-[210px] block"
+                            >
+                              <div className="font-semibold text-slate-900 group-hover:text-blue-700 group-hover:underline truncate">
+                                {row.sheet.network} {row.sheet.region}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {row.sheet.name} · {row.sheet.currency}
+                              </div>
+                            </button>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
+                            <div>{formatCurrency(row.totalUsd, '$')}</div>
+                            {row.sheet.currency !== '$' && row.totalNative > 0 && (
+                              <div className="text-[10px] font-normal text-slate-400">
+                                {formatCurrency(
+                                  row.totalNative,
+                                  row.sheet.currency,
+                                  true
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                            {row.latestStatus === 'up' ||
+                            row.latestStatus === 'new' ? (
+                              <span className="inline-flex items-center gap-0.5 text-emerald-700 font-semibold font-mono text-[11px]">
+                                <ArrowUpRight className="w-3.5 h-3.5" />
+                                {row.latestStatus === 'new'
+                                  ? 'New'
+                                  : formatSignedPct(row.latestMomPct)}
+                              </span>
+                            ) : row.latestStatus === 'down' ? (
+                              <span className="inline-flex items-center gap-0.5 text-red-600 font-semibold font-mono text-[11px]">
+                                <ArrowDownRight className="w-3.5 h-3.5" />
+                                {formatSignedPct(row.latestMomPct)}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          {row.cells.map((cell) => (
+                            <td
+                              key={cell.monthKey}
+                              className={`py-2 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
+                                cell.status === 'up' || cell.status === 'new'
+                                  ? 'bg-emerald-50/40'
+                                  : cell.status === 'down'
+                                    ? 'bg-red-50/40'
+                                    : ''
+                              } ${
+                                cell.monthKey === selectedMonthKey
+                                  ? 'ring-1 ring-inset ring-blue-300'
+                                  : ''
+                              }`}
+                            >
+                              {!cell.hasData ? (
+                                <span className="text-slate-300">—</span>
+                              ) : (
+                                <>
+                                  <div className="text-slate-900 font-medium">
+                                    {formatCurrency(cell.usd, '$', true)}
+                                  </div>
+                                  <div
+                                    className={`text-[10px] ${
+                                      cell.status === 'up' ||
+                                      cell.status === 'new'
+                                        ? 'text-emerald-700'
+                                        : cell.status === 'down'
+                                          ? 'text-red-600'
+                                          : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {cell.status === 'new'
+                                      ? 'New'
+                                      : cell.momPct !== null
+                                        ? formatSignedPct(cell.momPct)
+                                        : 'Base'}
+                                  </div>
+                                </>
+                              )}
+                            </td>
+                          ))}
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
 
             <div className="pt-6 overflow-x-auto">
               <div className="min-w-[420px] flex items-end gap-2 h-48">
@@ -2246,9 +2623,11 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
                 })}
               </div>
             </div>
+            )}
           </div>
 
           {/* Monthly Table */}
+          {monthlyViewMode === 'trend' && (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -2286,7 +2665,16 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
                         Total ({visibleMonthlyRows.length} mo)
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                        {formatCurrency(visibleMonthlyTotals.totalUsd, '$')}
+                        <div>{formatCurrency(visibleMonthlyTotals.totalUsd, '$')}</div>
+                        {singleScopedSheet &&
+                          singleScopedSheet.currency !== '$' && (
+                            <div className="text-[10px] font-normal text-slate-500">
+                              {formatCurrency(
+                                visibleMonthlyTotals.nativeTotal,
+                                singleScopedSheet.currency
+                              )}
+                            </div>
+                          )}
                       </td>
                       <td className="py-2.5 px-3 text-right text-slate-400">—</td>
                       <td className="py-2.5 px-3 text-right text-slate-400">—</td>
@@ -2322,7 +2710,14 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
                           )}
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900 whitespace-nowrap">
-                          {formatCurrency(m.totalUsd, '$')}
+                          <div>{formatCurrency(m.totalUsd, '$')}</div>
+                          {m.nativeCurrency &&
+                            m.nativeCurrency !== '$' &&
+                            m.nativeTotal !== null && (
+                              <div className="text-[10px] font-normal text-slate-400">
+                                {formatCurrency(m.nativeTotal, m.nativeCurrency)}
+                              </div>
+                            )}
                         </td>
                         <td
                           className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${
@@ -2414,6 +2809,7 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
               </table>
             </div>
           </div>
+          )}
         </div>
       )}
 
@@ -2424,26 +2820,33 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
             <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
               {(
                 [
-                  { id: 'all', label: 'All Sheets', count: sheetRows.length },
+                  { id: 'all', label: 'All Sheets', count: scopedSheets.length },
                   {
                     id: 'up',
                     label: 'Increased',
                     count: sheetRows.filter(
-                      (s) => s.status === 'up' || s.status === 'new'
+                      (s) =>
+                        scopedSheets.some((sc) => sc.id === s.sheetId) &&
+                        (s.status === 'up' || s.status === 'new')
                     ).length,
                   },
                   {
                     id: 'down',
                     label: 'Decreased',
                     count: sheetRows.filter(
-                      (s) => s.status === 'down' || s.status === 'stopped'
+                      (s) =>
+                        scopedSheets.some((sc) => sc.id === s.sheetId) &&
+                        (s.status === 'down' || s.status === 'stopped')
                     ).length,
                   },
                   {
                     id: 'no_data',
                     label: 'No Data Yet',
-                    count: sheetRows.filter((s) => s.status === 'no_data')
-                      .length,
+                    count: sheetRows.filter(
+                      (s) =>
+                        scopedSheets.some((sc) => sc.id === s.sheetId) &&
+                        s.status === 'no_data'
+                    ).length,
                   },
                 ] as const
               ).map((f) => (
@@ -2684,10 +3087,25 @@ export const RevenueView: React.FC<RevenueViewProps> = ({
                           )}
                         </td>
                         <td className="py-3 px-4 text-right whitespace-nowrap">
-                          <span className="inline-flex items-center gap-1 font-medium text-blue-700 hover:underline">
-                            Publishers
-                            <ArrowRight className="w-3 h-3" />
-                          </span>
+                          <div className="inline-flex items-center gap-3">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedRegionScope(s.region || 'all');
+                                setSelectedSheetScope(s.sheetId);
+                                setMonthlyViewMode('trend');
+                                setActiveSubTab('monthly');
+                              }}
+                              className="text-xs font-medium text-slate-600 hover:text-blue-700 hover:underline cursor-pointer"
+                            >
+                              Monthly Trend
+                            </button>
+                            <span className="inline-flex items-center gap-1 font-medium text-blue-700 hover:underline">
+                              Publishers
+                              <ArrowRight className="w-3 h-3" />
+                            </span>
+                          </div>
                         </td>
                       </tr>
                     ))
