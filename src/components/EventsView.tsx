@@ -69,11 +69,20 @@ interface EventsViewProps {
   onClearGlobalFilters: () => void;
 }
 
-type ActiveEventsTab = 'regions' | 'publishers' | 'all_events';
+type ActiveEventsTab = 'regions' | 'publishers' | 'all_events' | 'sheet_wise';
 type PubStatusFilter = 'all' | 'growing' | 'declining' | 'new';
 type YearViewMode = 'compare' | 'single';
+type SheetWiseLayout = 'by_region' | 'flat';
 type RegionSortKey =
   | 'region'
+  | 'usdRevenue'
+  | 'prevUsdRevenue'
+  | 'yoyPct'
+  | 'orders'
+  | 'clicks'
+  | 'usdCommission';
+type SheetSortKey =
+  | 'sheet'
   | 'usdRevenue'
   | 'prevUsdRevenue'
   | 'yoyPct'
@@ -275,6 +284,15 @@ export const EventsView: React.FC<EventsViewProps> = ({
   const [sortKey, setSortKey] = useState<RegionSortKey>('usdRevenue');
   const [sortDesc, setSortDesc] = useState<boolean>(true);
 
+  // Sheet-wise tab state
+  const [sheetWiseSearch, setSheetWiseSearch] = useState<string>('');
+  const [sheetWiseRegion, setSheetWiseRegion] = useState<string>('all');
+  const [sheetWiseLayout, setSheetWiseLayout] =
+    useState<SheetWiseLayout>('by_region');
+  const [expandedSheetId, setExpandedSheetId] = useState<string | null>(null);
+  const [sheetSortKey, setSheetSortKey] = useState<SheetSortKey>('usdRevenue');
+  const [sheetSortDesc, setSheetSortDesc] = useState<boolean>(true);
+
   const [dateWarning, setDateWarning] = useState<string | null>(null);
 
   // Modals (preserved)
@@ -321,7 +339,14 @@ export const EventsView: React.FC<EventsViewProps> = ({
       setSortKey('usdRevenue');
       setSortDesc(true);
     }
-  }, [isSingleYear, pubStatusFilter, sortKey]);
+    if (
+      isSingleYear &&
+      (sheetSortKey === 'prevUsdRevenue' || sheetSortKey === 'yoyPct')
+    ) {
+      setSheetSortKey('usdRevenue');
+      setSheetSortDesc(true);
+    }
+  }, [isSingleYear, pubStatusFilter, sortKey, sheetSortKey]);
 
   useEffect(() => {
     setPublisherLimit(10);
@@ -329,6 +354,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
 
   useEffect(() => {
     setExpandedRegionKey(null);
+    setExpandedSheetId(null);
   }, [selectedEventId, selectedYear, yearViewMode, breakdown, scope]);
 
   const selectedEvent =
@@ -450,6 +476,282 @@ export const EventsView: React.FC<EventsViewProps> = ({
       breakdown,
     ]
   );
+
+  // Sheet-wise breakdown (one row per individual connected sheet, never merged across networks)
+  const sheetWiseRows = useMemo(() => {
+    const insightsBySheet = new Map<string, PublisherInsight[]>();
+    for (const p of insights) {
+      const arr = insightsBySheet.get(p.sheetId);
+      if (arr) arr.push(p);
+      else insightsBySheet.set(p.sheetId, [p]);
+    }
+
+    const baseRows = filteredSheets.map((sh) => {
+      const res = buildEventRegionComparison({
+        sheets: [sh],
+        insights: insightsBySheet.get(sh.id) || [],
+        manualDailyRows,
+        eventDef: selectedEvent,
+        year: selectedYear,
+        scope,
+        overrides: dateOverrides,
+        fxRates,
+        breakdown: 'region',
+      });
+      const metric = res.regions[0] || null;
+      return {
+        sheet: sh,
+        metric,
+        usdRevenue: metric?.usdRevenue ?? 0,
+        prevUsdRevenue: metric?.prevUsdRevenue ?? 0,
+        yoyPct: metric?.yoyPct ?? null,
+        orders: metric?.orders ?? 0,
+        clicks: metric?.clicks ?? 0,
+        usdCommission: metric?.usdCommission ?? 0,
+        localRevenue: metric?.localRevenue ?? 0,
+        conversionRate: metric?.conversionRate ?? 0,
+        aovUsd: metric?.aovUsd ?? 0,
+        epcUsd: metric?.epcUsd ?? 0,
+        roas: metric?.roas ?? null,
+        dataSource: metric?.dataSource ?? 'no_data',
+        prevDataSource: metric?.prevDataSource ?? 'no_data',
+        isCurrentInProgress: metric?.isCurrentInProgress ?? false,
+        checkData: metric?.checkData ?? false,
+        checkDataReasons: metric?.checkDataReasons ?? [],
+        eventDate: metric?.eventDate ?? '',
+      };
+    });
+
+    // Compute per-region totals, sheet count, rank within region, and % share
+    const byRegion = new Map<string, typeof baseRows>();
+    for (const r of baseRows) {
+      const key = r.sheet.region || 'Other';
+      const arr = byRegion.get(key);
+      if (arr) arr.push(r);
+      else byRegion.set(key, [r]);
+    }
+
+    const regionTotals = new Map<
+      string,
+      { totalUsd: number; prevTotalUsd: number; count: number; topSheetId: string | null }
+    >();
+    const rankInRegion = new Map<string, number>();
+
+    for (const [reg, list] of byRegion.entries()) {
+      const sortedByRev = [...list].sort((a, b) => b.usdRevenue - a.usdRevenue);
+      const totalUsd = list.reduce((s, r) => s + r.usdRevenue, 0);
+      const prevTotalUsd = list.reduce((s, r) => s + r.prevUsdRevenue, 0);
+      const top = sortedByRev[0];
+      regionTotals.set(reg, {
+        totalUsd,
+        prevTotalUsd,
+        count: list.length,
+        topSheetId: top && top.usdRevenue > 0 ? top.sheet.id : null,
+      });
+      sortedByRev.forEach((item, idx) => rankInRegion.set(item.sheet.id, idx + 1));
+    }
+
+    return baseRows.map((r) => {
+      const regKey = r.sheet.region || 'Other';
+      const info = regionTotals.get(regKey)!;
+      const sharePct =
+        info.totalUsd > 0 ? (r.usdRevenue / info.totalUsd) * 100 : null;
+      return {
+        ...r,
+        regionKey: regKey,
+        regionSheetCount: info.count,
+        regionTotalUsd: info.totalUsd,
+        regionPrevTotalUsd: info.prevTotalUsd,
+        regionSharePct: sharePct,
+        rankInRegion: rankInRegion.get(r.sheet.id) ?? 1,
+        isTopInRegion: info.count > 1 && info.topSheetId === r.sheet.id,
+      };
+    });
+  }, [
+    filteredSheets,
+    insights,
+    manualDailyRows,
+    selectedEvent,
+    selectedYear,
+    scope,
+    dateOverrides,
+    fxRates,
+  ]);
+
+  const sheetWiseRegionChips = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of sheetWiseRows) {
+      map.set(r.regionKey, (map.get(r.regionKey) ?? 0) + 1);
+    }
+    return Array.from(map.entries())
+      .map(([region, count]) => ({ region, count }))
+      .sort((a, b) => {
+        if (b.count !== a.count) return b.count - a.count;
+        return a.region.localeCompare(b.region);
+      });
+  }, [sheetWiseRows]);
+
+  const effectiveSheetWiseRegion =
+    sheetWiseRegion === 'all' ||
+    sheetWiseRegionChips.some((c) => c.region === sheetWiseRegion)
+      ? sheetWiseRegion
+      : 'all';
+
+  const visibleSheetWiseRows = useMemo(() => {
+    const q = (sheetWiseSearch || globalSearch).trim().toLowerCase();
+    const list = sheetWiseRows.filter((r) => {
+      if (
+        effectiveSheetWiseRegion !== 'all' &&
+        r.regionKey !== effectiveSheetWiseRegion
+      ) {
+        return false;
+      }
+      if (q) {
+        const hay = `${r.sheet.name} ${r.sheet.network} ${r.sheet.region} ${r.sheet.currency}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const dir: 'asc' | 'desc' = sheetSortDesc ? 'desc' : 'asc';
+    return [...list].sort((a, b) => {
+      if (sheetSortKey === 'sheet') {
+        const cmp = `${a.sheet.network} ${a.sheet.region} ${a.sheet.name}`.localeCompare(
+          `${b.sheet.network} ${b.sheet.region} ${b.sheet.name}`
+        );
+        return dir === 'asc' ? cmp : -cmp;
+      }
+      const cmp =
+        sheetSortKey === 'yoyPct'
+          ? compareNullableNumber(a.yoyPct, b.yoyPct, dir)
+          : compareNullableNumber(a[sheetSortKey], b[sheetSortKey], dir);
+      if (cmp !== 0) return cmp;
+      return b.usdRevenue - a.usdRevenue;
+    });
+  }, [
+    sheetWiseRows,
+    effectiveSheetWiseRegion,
+    sheetWiseSearch,
+    globalSearch,
+    sheetSortKey,
+    sheetSortDesc,
+  ]);
+
+  const groupedSheetWise = useMemo(() => {
+    const map = new Map<string, typeof visibleSheetWiseRows>();
+    for (const r of visibleSheetWiseRows) {
+      const arr = map.get(r.regionKey);
+      if (arr) arr.push(r);
+      else map.set(r.regionKey, [r]);
+    }
+    return Array.from(map.entries())
+      .map(([region, items]) => {
+        const sortedItems = [...items].sort(
+          (a, b) => b.usdRevenue - a.usdRevenue
+        );
+        const totalUsd = items.reduce((s, r) => s + r.usdRevenue, 0);
+        const prevTotalUsd = items.reduce((s, r) => s + r.prevUsdRevenue, 0);
+        return {
+          region,
+          items: sortedItems,
+          totalUsd,
+          prevTotalUsd,
+          sheetCount: items.length,
+        };
+      })
+      .sort((a, b) => {
+        // Multi-sheet regions first, then highest total sales
+        const aMulti = a.sheetCount > 1 ? 1 : 0;
+        const bMulti = b.sheetCount > 1 ? 1 : 0;
+        if (bMulti !== aMulti) return bMulti - aMulti;
+        return b.totalUsd - a.totalUsd;
+      });
+  }, [visibleSheetWiseRows]);
+
+  const toggleSheetSort = (key: SheetSortKey) => {
+    if (sheetSortKey === key) setSheetSortDesc((d) => !d);
+    else {
+      setSheetSortKey(key);
+      setSheetSortDesc(key !== 'sheet');
+    }
+  };
+
+  const handleExportSheetWiseCsv = () => {
+    const esc = (v: string | number | null | undefined) => {
+      const str = v === null || v === undefined ? '' : String(v);
+      return /[",\n\r]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+    };
+    const headers = [
+      'Event',
+      'Year',
+      'Network',
+      'Region',
+      'Sheet Name',
+      'Currency',
+      'Region Share %',
+      'Rank in Region',
+      `Sales ${selectedYear} (USD)`,
+      `Sales ${selectedYear} (Local)`,
+      ...(isSingleYear
+        ? []
+        : [`Sales ${prevYear} (USD)`, 'YoY Change %']),
+      'Orders',
+      'Clicks',
+      'CR %',
+      'AOV (USD)',
+      'EPC (USD)',
+      'Commission (USD)',
+      'ROAS',
+      'Data Source',
+    ];
+    const lines = [headers.map(esc).join(',')];
+    for (const r of visibleSheetWiseRows) {
+      lines.push(
+        [
+          selectedEvent.name,
+          selectedYear,
+          r.sheet.network,
+          r.sheet.region,
+          r.sheet.name,
+          r.sheet.currency,
+          r.regionSharePct !== null ? r.regionSharePct.toFixed(1) : '',
+          r.rankInRegion,
+          r.usdRevenue.toFixed(2),
+          r.localRevenue.toFixed(2),
+          ...(isSingleYear
+            ? []
+            : [
+                r.prevDataSource === 'no_data'
+                  ? ''
+                  : r.prevUsdRevenue.toFixed(2),
+                r.yoyPct !== null ? r.yoyPct.toFixed(1) : '',
+              ]),
+          r.orders,
+          r.clicks,
+          r.clicks > 0 ? r.conversionRate.toFixed(2) : '',
+          r.orders > 0 ? r.aovUsd.toFixed(2) : '',
+          r.clicks > 0 ? r.epcUsd.toFixed(2) : '',
+          r.usdCommission.toFixed(2),
+          r.roas !== null ? r.roas.toFixed(2) : '',
+          r.isCurrentInProgress ? 'In progress' : r.dataSource,
+        ]
+          .map(esc)
+          .join(',')
+      );
+    }
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const safeEvent = selectedEvent.name.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    a.download = `Events_SheetWise_${safeEvent}_${selectedYear}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
 
   // All Events comparison (one row per event)
   const allEventsComparison = useMemo(
@@ -1808,7 +2110,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
           {summaryParts}
         </section>
 
-        {/* 5. THREE WORKING TABS (only one visible at a time) */}
+        {/* 5. FOUR WORKING TABS (only one visible at a time) */}
         <section className="bg-white border border-[#d9dee7] rounded-[10px] overflow-hidden">
           <div
             role="tablist"
@@ -1820,6 +2122,7 @@ export const EventsView: React.FC<EventsViewProps> = ({
                 { id: 'regions', label: 'Regions' },
                 { id: 'publishers', label: 'Publishers' },
                 { id: 'all_events', label: 'All Events' },
+                { id: 'sheet_wise', label: 'Sheet-wise' },
               ] as const
             ).map((tab) => {
               const isActive = activeTab === tab.id;
@@ -2629,6 +2932,553 @@ export const EventsView: React.FC<EventsViewProps> = ({
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+
+          {/* TAB 4: SHEET-WISE (compare individual sheets/networks, e.g. CJ US vs Impact US) */}
+          {activeTab === 'sheet_wise' && (
+            <div>
+              <div className="px-5 py-4 border-b border-[#e5e7eb] space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[220px]">
+                    <div className="relative w-full sm:w-[250px]">
+                      <Search className="w-4 h-4 text-[#6b7280] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={sheetWiseSearch}
+                        onChange={(e) => setSheetWiseSearch(e.target.value)}
+                        placeholder="Search sheet, network, region..."
+                        className="w-full h-[38px] pl-9 pr-8 bg-white border border-[#d9dee7] rounded-[8px] text-[14px] text-[#111827] placeholder:text-[#6b7280] focus:outline-none focus:border-[#1d4ed8]"
+                      />
+                      {sheetWiseSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setSheetWiseSearch('')}
+                          aria-label="Clear search"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6b7280] hover:text-[#111827] cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div
+                      role="group"
+                      aria-label="Sheet-wise layout"
+                      className="inline-flex items-center gap-1 p-1 bg-[#f5f7fa] rounded-[8px]"
+                    >
+                      {(
+                        [
+                          { id: 'by_region', label: 'By Region' },
+                          { id: 'flat', label: 'All Sheets' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = sheetWiseLayout === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setSheetWiseLayout(opt.id)}
+                            className={`px-3 py-1.5 text-[13px] font-medium rounded-[6px] whitespace-nowrap cursor-pointer transition-colors ${
+                              active
+                                ? 'bg-white text-[#111827] shadow-sm font-semibold'
+                                : 'text-[#4b5563] hover:text-[#111827]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <span className="text-[13px] text-[#4b5563] whitespace-nowrap tabular-nums">
+                      {visibleSheetWiseRows.length}{' '}
+                      {visibleSheetWiseRows.length === 1 ? 'sheet' : 'sheets'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleExportSheetWiseCsv}
+                      disabled={visibleSheetWiseRows.length === 0}
+                      className="inline-flex items-center gap-1.5 h-[36px] px-3 rounded-[8px] border border-[#d9dee7] bg-white hover:bg-[#f5f7fa] disabled:opacity-40 text-[13px] font-semibold text-[#111827] cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      CSV
+                    </button>
+                  </div>
+                </div>
+
+                {sheetWiseRegionChips.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSheetWiseRegion('all')}
+                      className={`px-2.5 py-1 text-[12px] font-medium rounded-[6px] border cursor-pointer transition-colors whitespace-nowrap ${
+                        effectiveSheetWiseRegion === 'all'
+                          ? 'bg-[#e8efff] border-[#1d4ed8]/30 text-[#1d4ed8] font-semibold'
+                          : 'bg-white border-[#d9dee7] text-[#4b5563] hover:text-[#111827]'
+                      }`}
+                    >
+                      All Regions ({sheetWiseRows.length})
+                    </button>
+                    {sheetWiseRegionChips.map((chip) => {
+                      const active = effectiveSheetWiseRegion === chip.region;
+                      return (
+                        <button
+                          key={chip.region}
+                          type="button"
+                          onClick={() => setSheetWiseRegion(chip.region)}
+                          className={`px-2.5 py-1 text-[12px] font-medium rounded-[6px] border cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
+                            active
+                              ? 'bg-[#e8efff] border-[#1d4ed8]/30 text-[#1d4ed8] font-semibold'
+                              : chip.count > 1
+                                ? 'bg-white border-[#d9dee7] text-[#111827] font-semibold hover:bg-[#f5f7fa]'
+                                : 'bg-white border-[#d9dee7] text-[#4b5563] hover:text-[#111827]'
+                          }`}
+                        >
+                          {chip.region} ({chip.count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[640px] text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#e5e7eb] text-[13px] font-semibold text-[#4b5563]">
+                      <th className="py-3.5 px-5">
+                        <button
+                          type="button"
+                          onClick={() => toggleSheetSort('sheet')}
+                          className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                        >
+                          Sheet / Network
+                        </button>
+                      </th>
+                      <th className="py-3.5 px-4 text-right">
+                        <button
+                          type="button"
+                          onClick={() => toggleSheetSort('usdRevenue')}
+                          className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                        >
+                          Sales {selectedYear}
+                        </button>
+                      </th>
+                      {isSingleYear ? (
+                        <>
+                          <th className="py-3.5 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => toggleSheetSort('orders')}
+                              className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                            >
+                              Orders
+                            </button>
+                          </th>
+                          <th className="py-3.5 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => toggleSheetSort('clicks')}
+                              className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                            >
+                              Clicks
+                            </button>
+                          </th>
+                          <th className="py-3.5 px-5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => toggleSheetSort('usdCommission')}
+                              className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                            >
+                              Commission
+                            </button>
+                          </th>
+                        </>
+                      ) : (
+                        <>
+                          <th className="py-3.5 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => toggleSheetSort('prevUsdRevenue')}
+                              className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                            >
+                              Sales {prevYear}
+                            </button>
+                          </th>
+                          <th className="py-3.5 px-4 text-right">
+                            <button
+                              type="button"
+                              onClick={() => toggleSheetSort('yoyPct')}
+                              className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                            >
+                              Change
+                            </button>
+                          </th>
+                          <th className="py-3.5 px-5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => toggleSheetSort('orders')}
+                              className="hover:text-[#111827] cursor-pointer whitespace-nowrap"
+                            >
+                              Orders
+                            </button>
+                          </th>
+                        </>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#e5e7eb] text-[15px]">
+                    {visibleSheetWiseRows.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={5}
+                          className="py-12 px-5 text-center text-[15px] text-[#4b5563]"
+                        >
+                          No connected sheets match your filters.
+                        </td>
+                      </tr>
+                    ) : (
+                      (() => {
+                        const renderSheetRow = (
+                          row: (typeof visibleSheetWiseRows)[number]
+                        ) => {
+                          const isExpanded = expandedSheetId === row.sheet.id;
+                          const crWarning =
+                            (row.clicks > 0 && row.conversionRate > 100) ||
+                            (row.orders > 0 && row.clicks === 0);
+                          const commWarning =
+                            (row.usdRevenue > 0 &&
+                              row.usdCommission > row.usdRevenue) ||
+                            (row.usdRevenue === 0 && row.usdCommission > 0);
+                          return (
+                            <React.Fragment key={row.sheet.id}>
+                              <tr
+                                onClick={() =>
+                                  setExpandedSheetId((cur) =>
+                                    cur === row.sheet.id ? null : row.sheet.id
+                                  )
+                                }
+                                aria-expanded={isExpanded}
+                                className="hover:bg-[#f9fafb] cursor-pointer transition-colors"
+                              >
+                                <td className="py-3.5 px-5">
+                                  <div className="flex items-start gap-2">
+                                    {isExpanded ? (
+                                      <ChevronDown className="w-4 h-4 text-[#4b5563] shrink-0 mt-1" />
+                                    ) : (
+                                      <ChevronRight className="w-4 h-4 text-[#6b7280] shrink-0 mt-1" />
+                                    )}
+                                    <div className="min-w-0">
+                                      <div className="font-semibold text-[#111827] flex flex-wrap items-center gap-2">
+                                        <span>
+                                          {row.sheet.network} {row.sheet.region}
+                                        </span>
+                                        {row.isTopInRegion && (
+                                          <span className="text-[11px] font-semibold text-[#166534] bg-[#dcfce7] px-1.5 py-0.5 rounded">
+                                            Top in {row.sheet.region}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-[12px] text-[#4b5563] flex flex-wrap items-center gap-1.5 mt-0.5">
+                                        <span className="truncate max-w-[260px]">
+                                          {row.sheet.name}
+                                        </span>
+                                        {row.regionSheetCount > 1 &&
+                                          row.regionSharePct !== null && (
+                                            <>
+                                              <span aria-hidden="true">·</span>
+                                              <span className="font-medium text-[#111827] tabular-nums">
+                                                {row.regionSharePct.toFixed(0)}%
+                                                of {row.sheet.region}
+                                              </span>
+                                            </>
+                                          )}
+                                      </div>
+                                      {row.regionSheetCount > 1 &&
+                                        row.regionSharePct !== null && (
+                                          <div className="mt-1.5 h-1.5 w-32 bg-[#e5e7eb] rounded-full overflow-hidden">
+                                            <div
+                                              className={`h-full rounded-full ${
+                                                row.isTopInRegion
+                                                  ? 'bg-[#166534]'
+                                                  : 'bg-[#1d4ed8]'
+                                              }`}
+                                              style={{
+                                                width: `${Math.max(
+                                                  2,
+                                                  Math.min(
+                                                    100,
+                                                    row.regionSharePct
+                                                  )
+                                                )}%`,
+                                              }}
+                                            />
+                                          </div>
+                                        )}
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="py-3.5 px-4 text-right font-semibold tabular-nums text-[#111827] whitespace-nowrap">
+                                  {row.dataSource === 'no_data'
+                                    ? '—'
+                                    : formatUsdWhole(row.usdRevenue)}
+                                </td>
+                                {isSingleYear ? (
+                                  <>
+                                    <td className="py-3.5 px-4 text-right tabular-nums whitespace-nowrap">
+                                      <span className="text-[#111827]">
+                                        {formatInt(row.orders)}
+                                      </span>
+                                      {row.checkData && (
+                                        <span
+                                          title={row.checkDataReasons.join(' · ')}
+                                          className="ml-2 inline-flex items-center gap-1 text-[13px] font-semibold text-[#92400e]"
+                                        >
+                                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                          Check data
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-3.5 px-4 text-right tabular-nums text-[#4b5563] whitespace-nowrap">
+                                      {row.dataSource === 'no_data'
+                                        ? '—'
+                                        : formatInt(row.clicks)}
+                                    </td>
+                                    <td className="py-3.5 px-5 text-right tabular-nums text-[#111827] whitespace-nowrap">
+                                      {row.dataSource === 'no_data'
+                                        ? '—'
+                                        : formatUsdWhole(row.usdCommission)}
+                                    </td>
+                                  </>
+                                ) : (
+                                  <>
+                                    <td className="py-3.5 px-4 text-right tabular-nums text-[#4b5563] whitespace-nowrap">
+                                      {row.prevDataSource === 'no_data'
+                                        ? '—'
+                                        : formatUsdWhole(row.prevUsdRevenue)}
+                                    </td>
+                                    <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                      {row.metric ? (
+                                        renderChangeCell(row.metric)
+                                      ) : (
+                                        <span className="text-[#4b5563]">
+                                          No data
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-3.5 px-5 text-right tabular-nums whitespace-nowrap">
+                                      <span className="text-[#111827]">
+                                        {formatInt(row.orders)}
+                                      </span>
+                                      {row.checkData && (
+                                        <span
+                                          title={row.checkDataReasons.join(' · ')}
+                                          className="ml-2 inline-flex items-center gap-1 text-[13px] font-semibold text-[#92400e]"
+                                        >
+                                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                          Check data
+                                        </span>
+                                      )}
+                                    </td>
+                                  </>
+                                )}
+                              </tr>
+
+                              {isExpanded && (
+                                <tr className="bg-[#f9fafb]">
+                                  <td colSpan={5} className="px-6 py-4">
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 text-[14px]">
+                                      <div>
+                                        <div className="text-[12px] text-[#4b5563]">
+                                          Clicks
+                                        </div>
+                                        <div className="font-semibold text-[#111827] tabular-nums mt-0.5">
+                                          {formatInt(row.clicks)}
+                                        </div>
+                                      </div>
+                                      <div>
+                                        <div className="text-[12px] text-[#4b5563]">
+                                          Conversion Rate
+                                        </div>
+                                        <div
+                                          className={`font-semibold tabular-nums mt-0.5 ${
+                                            crWarning
+                                              ? 'text-[#92400e]'
+                                              : 'text-[#111827]'
+                                          }`}
+                                        >
+                                          {row.clicks > 0
+                                            ? `${row.conversionRate.toFixed(2)}%`
+                                            : '—'}
+                                          {crWarning && ' ⚠'}
+                                        </div>
+                                      </div>
+                                      <div>
+                                        <div className="text-[12px] text-[#4b5563]">
+                                          AOV
+                                        </div>
+                                        <div className="font-semibold text-[#111827] tabular-nums mt-0.5">
+                                          {row.orders > 0
+                                            ? formatUsdExact(row.aovUsd)
+                                            : '—'}
+                                        </div>
+                                      </div>
+                                      <div>
+                                        <div className="text-[12px] text-[#4b5563]">
+                                          EPC
+                                        </div>
+                                        <div className="font-semibold text-[#111827] tabular-nums mt-0.5">
+                                          {row.clicks > 0
+                                            ? formatUsdExact(row.epcUsd)
+                                            : '—'}
+                                        </div>
+                                      </div>
+                                      <div>
+                                        <div className="text-[12px] text-[#4b5563]">
+                                          Commission
+                                        </div>
+                                        <div
+                                          className={`font-semibold tabular-nums mt-0.5 ${
+                                            commWarning
+                                              ? 'text-[#92400e]'
+                                              : 'text-[#111827]'
+                                          }`}
+                                        >
+                                          {formatUsdExact(row.usdCommission)}
+                                          {commWarning && ' ⚠'}
+                                        </div>
+                                      </div>
+                                      <div>
+                                        <div className="text-[12px] text-[#4b5563]">
+                                          ROAS
+                                        </div>
+                                        <div className="font-semibold text-[#111827] tabular-nums mt-0.5">
+                                          {row.roas !== null
+                                            ? `${row.roas.toFixed(1)}x`
+                                            : '—'}
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    <div className="mt-3 pt-3 border-t border-[#e5e7eb] flex flex-wrap items-center justify-between gap-3 text-[13px] text-[#4b5563]">
+                                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                        <span>{row.sheet.name}</span>
+                                        {row.eventDate && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span>
+                                              Event date:{' '}
+                                              {formatFullDateLabel(
+                                                row.eventDate
+                                              )}
+                                            </span>
+                                          </>
+                                        )}
+                                        <span aria-hidden="true">·</span>
+                                        <span>
+                                          {row.isCurrentInProgress
+                                            ? 'In progress (incomplete month)'
+                                            : row.dataSource ===
+                                                'month_fallback'
+                                              ? 'Month total'
+                                              : row.dataSource === 'exact_date'
+                                                ? 'Exact date'
+                                                : row.dataSource ===
+                                                    'event_window'
+                                                  ? 'Event window'
+                                                  : 'No data'}
+                                        </span>
+                                        {row.sheet.currency !== '$' &&
+                                          row.localRevenue > 0 && (
+                                            <>
+                                              <span aria-hidden="true">·</span>
+                                              <span className="tabular-nums">
+                                                Local:{' '}
+                                                {formatCurrency(
+                                                  row.localRevenue,
+                                                  row.sheet.currency
+                                                )}
+                                              </span>
+                                            </>
+                                          )}
+                                        {row.checkData && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span className="text-[#92400e] font-semibold">
+                                              Check data:{' '}
+                                              {row.checkDataReasons.join(', ')}
+                                            </span>
+                                          </>
+                                        )}
+                                      </div>
+
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setLocalNetworkFilter('all');
+                                          setLocalRegionFilter('all');
+                                          setLocalSheetFilter(row.sheet.id);
+                                          setActiveTab('publishers');
+                                        }}
+                                        className="font-semibold text-[#1d4ed8] hover:underline whitespace-nowrap cursor-pointer"
+                                      >
+                                        View publishers in this sheet →
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        };
+
+                        if (sheetWiseLayout === 'flat') {
+                          return visibleSheetWiseRows.map(renderSheetRow);
+                        }
+
+                        return groupedSheetWise.map((grp) => (
+                          <React.Fragment key={`grp:${grp.region}`}>
+                            <tr className="bg-[#f5f7fa]">
+                              <td
+                                colSpan={5}
+                                className="py-2 px-5 text-[12px] font-semibold text-[#4b5563]"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[#111827]">
+                                    {grp.region}{' '}
+                                    <span className="font-normal text-[#4b5563]">
+                                      · {grp.sheetCount}{' '}
+                                      {grp.sheetCount === 1
+                                        ? 'sheet'
+                                        : 'sheets'}
+                                    </span>
+                                  </span>
+                                  <span className="tabular-nums text-[#111827]">
+                                    Region total:{' '}
+                                    {formatUsdWhole(grp.totalUsd)}
+                                    {!isSingleYear && grp.prevTotalUsd > 0 && (
+                                      <span className="font-normal text-[#4b5563]">
+                                        {' '}
+                                        ({prevYear}:{' '}
+                                        {formatUsdWhole(grp.prevTotalUsd)})
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+                              </td>
+                            </tr>
+                            {grp.items.map(renderSheetRow)}
+                          </React.Fragment>
+                        ));
+                      })()
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </section>
