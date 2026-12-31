@@ -1,7 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
   ExternalLink,
   Plus,
@@ -25,6 +27,39 @@ interface SheetsManagerViewProps {
   onImportBackupFile?: (file: File) => Promise<string>;
 }
 
+const getSheetUrl = (s: LinkedSheet): string | null => {
+  if (s.url && s.url.trim()) return s.url.trim();
+  if (s.sourceType === 'google_sheet' && s.spreadsheetId) {
+    return `https://docs.google.com/spreadsheets/d/${s.spreadsheetId}`;
+  }
+  return null;
+};
+
+const copyTextToClipboard = async (text: string): Promise<void> => {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {
+      // Fallback for iframe environments where Clipboard API is blocked
+    }
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.left = '-9999px';
+  textarea.style.top = '0';
+  document.body.appendChild(textarea);
+  textarea.focus();
+  textarea.select();
+  const ok = document.execCommand('copy');
+  document.body.removeChild(textarea);
+  if (!ok) {
+    throw new Error('Clipboard copy was blocked by the browser.');
+  }
+};
+
 export const SheetsManagerView: React.FC<SheetsManagerViewProps> = ({
   sheets,
   onSyncSheet,
@@ -36,11 +71,62 @@ export const SheetsManagerView: React.FC<SheetsManagerViewProps> = ({
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [copiedAll, setCopiedAll] = useState(false);
+  const [copiedSheetId, setCopiedSheetId] = useState<string | null>(null);
   const [backupNotice, setBackupNotice] = useState<{
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const copyAllTimerRef = useRef<number | null>(null);
+  const copyOneTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyAllTimerRef.current) window.clearTimeout(copyAllTimerRef.current);
+      if (copyOneTimerRef.current) window.clearTimeout(copyOneTimerRef.current);
+    };
+  }, []);
+
+  const sheetUrls = sheets
+    .map(getSheetUrl)
+    .filter((u): u is string => Boolean(u));
+
+  const handleCopyAllLinks = async () => {
+    if (sheetUrls.length === 0) return;
+    try {
+      await copyTextToClipboard(sheetUrls.join('\n'));
+      setCopiedAll(true);
+      if (copyAllTimerRef.current) window.clearTimeout(copyAllTimerRef.current);
+      copyAllTimerRef.current = window.setTimeout(() => setCopiedAll(false), 2500);
+      setBackupNotice({
+        type: 'ok',
+        text: `Copied ${sheetUrls.length} Google Sheet link(s) to clipboard — paste them anywhere or one per line into "Link New Google Sheet".`,
+      });
+    } catch (err) {
+      setBackupNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to copy links.',
+      });
+    }
+  };
+
+  const handleCopySingleLink = async (sheetId: string, url: string) => {
+    try {
+      await copyTextToClipboard(url);
+      setCopiedSheetId(sheetId);
+      if (copyOneTimerRef.current) window.clearTimeout(copyOneTimerRef.current);
+      copyOneTimerRef.current = window.setTimeout(
+        () => setCopiedSheetId((cur) => (cur === sheetId ? null : cur)),
+        2000
+      );
+    } catch (err) {
+      setBackupNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to copy link.',
+      });
+    }
+  };
 
   const handleBackupUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -72,6 +158,28 @@ export const SheetsManagerView: React.FC<SheetsManagerViewProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleCopyAllLinks}
+              disabled={sheetUrls.length === 0}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
+                copiedAll
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {copiedAll ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  Copied {sheetUrls.length} Links
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  Copy All Links{sheetUrls.length > 0 ? ` (${sheetUrls.length})` : ''}
+                </>
+              )}
+            </button>
             {onExportBackup && (
               <button
                 type="button"
@@ -143,6 +251,8 @@ export const SheetsManagerView: React.FC<SheetsManagerViewProps> = ({
         )}
         {sheets.map((sheet) => {
           const isExpanded = expandedId === sheet.id;
+          const sheetUrl = getSheetUrl(sheet);
+          const isCopied = copiedSheetId === sheet.id;
           const totalRev = sheet.summaryRows.reduce(
             (a, r) => a + r.totalRevenue,
             0
@@ -162,16 +272,40 @@ export const SheetsManagerView: React.FC<SheetsManagerViewProps> = ({
                     <span className="text-xs text-slate-500">
                       · {sheet.network} · {sheet.region} · {sheet.currency}
                     </span>
-                    {sheet.url && (
-                      <a
-                        href={sheet.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-xs text-blue-700 hover:underline"
-                      >
-                        Open Sheet
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
+                    {sheetUrl && (
+                      <span className="inline-flex items-center gap-2">
+                        <a
+                          href={sheetUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs text-blue-700 hover:underline"
+                        >
+                          Open Sheet
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleCopySingleLink(sheet.id, sheetUrl)}
+                          title="Copy this Google Sheet link"
+                          className={`inline-flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer ${
+                            isCopied
+                              ? 'text-emerald-700'
+                              : 'text-slate-500 hover:text-slate-800'
+                          }`}
+                        >
+                          {isCopied ? (
+                            <>
+                              <Check className="w-3 h-3" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              Copy
+                            </>
+                          )}
+                        </button>
+                      </span>
                     )}
                   </div>
 
