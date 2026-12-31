@@ -397,6 +397,173 @@ export function exportDroppedPublishersExcel(
   return { exportedCount: selectedPubs.length, tabCount: wb.SheetNames.length };
 }
 
+export function exportCustomPublishersCsv(
+  allInsights: PublisherInsight[],
+  options?: ExcelExportOptions
+): { exportedCount: number; tabCount: number } {
+  const segmentFilter: ExcelSegmentOption = options?.segmentFilter || 'all';
+  const monthFilterSet =
+    options?.monthKeys && options.monthKeys.length > 0
+      ? new Set(options.monthKeys)
+      : null;
+  const tabFilterSet =
+    options?.networkRegionTabs && options.networkRegionTabs.length > 0
+      ? new Set(options.networkRegionTabs)
+      : null;
+
+  const selectedPubs = allInsights.filter((p) => {
+    if (!matchesExcelSegment(p.segment, segmentFilter, p.secondaryFlags)) {
+      return false;
+    }
+    if (tabFilterSet) {
+      const meta = resolveExportMeta(p);
+      if (!tabFilterSet.has(meta.label)) return false;
+    }
+    return true;
+  });
+
+  if (selectedPubs.length === 0) {
+    return { exportedCount: 0, tabCount: 0 };
+  }
+
+  const monthMap = new Map<string, string>();
+  const usedTabs = new Set<string>();
+  for (const p of selectedPubs) {
+    usedTabs.add(resolveExportMeta(p).label);
+    for (const h of p.history) {
+      if (!monthFilterSet || monthFilterSet.has(h.monthKey)) {
+        monthMap.set(h.monthKey, h.monthLabel);
+      }
+    }
+  }
+  const months = Array.from(monthMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([monthKey, monthLabel]) => ({
+      monthKey,
+      shortLabel: shortMonthHeader(monthLabel),
+    }));
+
+  if (months.length === 0) {
+    return { exportedCount: 0, tabCount: 0 };
+  }
+
+  const getTotals = (p: PublisherInsight) => {
+    const pts = monthFilterSet
+      ? p.history.filter((h) => monthFilterSet.has(h.monthKey))
+      : p.history;
+    const totalSales = pts.reduce((s, h) => s + h.revenue, 0);
+    const totalClicks = pts.reduce((s, h) => s + h.clicks, 0);
+    return { pts, totalSales, totalClicks };
+  };
+
+  const sortedPubs = [...selectedPubs].sort((a, b) => {
+    const metaA = resolveExportMeta(a).label;
+    const metaB = resolveExportMeta(b).label;
+    if (metaA !== metaB) return metaA.localeCompare(metaB);
+    const ta = getTotals(a);
+    const tb = getTotals(b);
+    if (segmentFilter === 'high_clicks') {
+      return tb.totalClicks - ta.totalClicks || ta.totalSales - tb.totalSales;
+    }
+    return tb.totalSales - ta.totalSales;
+  });
+
+  const headers: string[] = [
+    'Network / Region',
+    'Sheet',
+    'Currency',
+    'Publisher Name',
+    'Publisher ID',
+    'Status',
+    'Total Sales',
+    'Total Clicks',
+  ];
+  for (const m of months) {
+    headers.push(`${m.shortLabel} Sales`);
+    headers.push(`${m.shortLabel} Clicks`);
+  }
+  headers.push('Email');
+  headers.push('Publisher Type');
+
+  const escapeCsv = (val: string | number) =>
+    `"${String(val).replace(/"/g, '""')}"`;
+
+  const monthSalesTotals = new Array<number>(months.length).fill(0);
+  const monthClicksTotals = new Array<number>(months.length).fill(0);
+  let grandTotalSales = 0;
+  let grandTotalClicks = 0;
+
+  const lines: string[] = [headers.map(escapeCsv).join(',')];
+
+  for (const p of sortedPubs) {
+    const meta = resolveExportMeta(p);
+    const { pts, totalSales, totalClicks } = getTotals(p);
+    const byMonth = new Map(pts.map((h) => [h.monthKey, h]));
+    grandTotalSales += totalSales;
+    grandTotalClicks += totalClicks;
+
+    const row: Array<string | number> = [
+      meta.label,
+      p.sheetName,
+      meta.currency,
+      p.publisherName,
+      p.publisherId || '',
+      p.segment,
+      Number(totalSales.toFixed(2)),
+      Math.round(totalClicks),
+    ];
+
+    months.forEach((m, idx) => {
+      const pt = byMonth.get(m.monthKey);
+      const rev = pt ? Number(pt.revenue.toFixed(2)) : 0;
+      const clk = pt ? Math.round(pt.clicks) : 0;
+      monthSalesTotals[idx] += rev;
+      monthClicksTotals[idx] += clk;
+      row.push(rev);
+      row.push(clk);
+    });
+
+    row.push(options?.customEmails?.[p.uid] || p.email || '');
+    row.push(p.mediaType || '');
+    lines.push(row.map(escapeCsv).join(','));
+  }
+
+  const totalRow: Array<string | number> = [
+    `TOTAL (${sortedPubs.length} Publishers)`,
+    `${usedTabs.size} tab(s)`,
+    '',
+    '',
+    '',
+    '',
+    Number(grandTotalSales.toFixed(2)),
+    Math.round(grandTotalClicks),
+  ];
+  months.forEach((_, idx) => {
+    totalRow.push(Number(monthSalesTotals[idx].toFixed(2)));
+    totalRow.push(Math.round(monthClicksTotals[idx]));
+  });
+  totalRow.push('');
+  totalRow.push('');
+  lines.push(totalRow.map(escapeCsv).join(','));
+
+  const blob = new Blob([lines.join('\n')], {
+    type: 'text/csv;charset=utf-8;',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  const defaultPrefix =
+    segmentFilter === 'high_clicks'
+      ? 'high-clicks-zero-low-sales'
+      : `${segmentFilter}-publishers`;
+  const prefix = options?.filenamePrefix || defaultPrefix;
+  link.href = url;
+  link.download = `${prefix}-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+
+  return { exportedCount: sortedPubs.length, tabCount: usedTabs.size };
+}
+
 export function exportConsistentPublishersExcel(params: {
   rows: PublisherInsight[];
   fxRates: FxRatesConfig;

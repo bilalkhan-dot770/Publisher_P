@@ -55,6 +55,11 @@ interface ActionQueueViewProps {
   activeMonthKeys?: string[];
   selectedNetwork?: string;
   selectedRegion?: string;
+  selectedSheetId?: string;
+  selectedMediaType?: string;
+  selectedTier?: 'all' | 'zero' | 'micro' | 'mid' | 'top';
+  searchQuery?: string;
+  availableMediaTypes?: string[];
   activeSegment: PublisherSegment | 'all';
   onChangeSegment: (seg: PublisherSegment | 'all') => void;
   thresholds: ThresholdConfig;
@@ -110,6 +115,11 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
   activeMonthKeys = [],
   selectedNetwork,
   selectedRegion,
+  selectedSheetId,
+  selectedMediaType,
+  selectedTier,
+  searchQuery,
+  availableMediaTypes,
   activeSegment,
   onChangeSegment,
   thresholds,
@@ -2786,6 +2796,14 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
         activeMonthKeys={activeMonthKeys}
         activeNetwork={selectedNetwork}
         activeRegion={selectedRegion}
+        activeSheetId={selectedSheetId}
+        activeMediaType={selectedMediaType}
+        activeTier={selectedTier}
+        activeSearchQuery={searchQuery}
+        availableMediaTypes={availableMediaTypes}
+        defaultOnlyWithEmail={onlyWithEmail}
+        defaultHideContacted={hideContacted}
+        outreachMap={outreachMap}
         customEmails={customEmails}
         defaultSegment={
           activeSegment === 'high_clicks' ||
@@ -2794,7 +2812,9 @@ export const ActionQueueView: React.FC<ActionQueueViewProps> = ({
           activeSegment === 'consistent' ||
           activeSegment === 'all'
             ? (activeSegment as ExcelSegmentOption)
-            : 'dropped'
+            : activeSegment === 'new'
+              ? 'all'
+              : 'dropped'
         }
       />
     </div>

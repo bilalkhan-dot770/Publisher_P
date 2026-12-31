@@ -5,6 +5,7 @@ import { ActionQueueView } from './components/ActionQueueView';
 import { AddSheetModal } from './components/AddSheetModal';
 import { BonusProgramView } from './components/BonusProgramView';
 import { EventsView } from './components/EventsView';
+import { ExcelExportModal } from './components/ExcelExportModal';
 import { FilterToolbar, RevenueTierFilter } from './components/FilterToolbar';
 import { MonthlyTrendsView } from './components/MonthlyTrendsView';
 import { OutreachDrawer } from './components/OutreachDrawer';
@@ -204,6 +205,7 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [isSyncingAll, setIsSyncingAll] = useState(false);
   const [isAddSheetOpen, setIsAddSheetOpen] = useState(false);
+  const [isGlobalExportOpen, setIsGlobalExportOpen] = useState(false);
   const [activeOutreachPub, setActiveOutreachPub] =
     useState<PublisherInsight | null>(null);
   const [activeOutreach3MStatus, setActiveOutreach3MStatus] =
@@ -1055,6 +1057,11 @@ export default function App() {
             isSyncingAll={isSyncingAll}
             onSyncAll={handleSyncAll}
             onOpenAddSheet={() => setIsAddSheetOpen(true)}
+            onOpenExport={
+              fullHistoryInsights.length > 0
+                ? () => setIsGlobalExportOpen(true)
+                : undefined
+            }
             hasGoogleToken={hasGoogleToken}
           />
         )}
@@ -1174,6 +1181,11 @@ export default function App() {
             activeMonthKeys={activeMonthKeys}
             selectedNetwork={selectedNetwork}
             selectedRegion={selectedRegion}
+            selectedSheetId={selectedSheetId}
+            selectedMediaType={selectedMediaType}
+            selectedTier={selectedTier}
+            searchQuery={searchQuery}
+            availableMediaTypes={availableMediaTypes}
             activeSegment={activeSegment}
             onChangeSegment={setActiveSegment}
             thresholds={thresholds}
@@ -1323,6 +1335,34 @@ export default function App() {
           setActiveOutreachBonusCtx(null);
           setActiveOutreachContextSegment(null);
         }}
+      />
+
+      <ExcelExportModal
+        isOpen={isGlobalExportOpen}
+        onClose={() => setIsGlobalExportOpen(false)}
+        allPublishers={fullHistoryInsights}
+        availableMonths={allAvailableMonths}
+        activeMonthKeys={activeMonthKeys}
+        activeNetwork={selectedNetwork}
+        activeRegion={selectedRegion}
+        activeSheetId={selectedSheetId}
+        activeMediaType={selectedMediaType}
+        activeTier={selectedTier}
+        activeSearchQuery={searchQuery}
+        availableMediaTypes={availableMediaTypes}
+        outreachMap={outreachMap}
+        customEmails={customEmails}
+        defaultSegment={
+          activeTab === 'queue' &&
+          (activeSegment === 'dropped' ||
+            activeSegment === 'high_clicks' ||
+            activeSegment === 'top' ||
+            activeSegment === 'rising' ||
+            activeSegment === 'consistent' ||
+            activeSegment === 'all')
+            ? activeSegment
+            : 'all'
+        }
       />
 
       <QuickGuideModal

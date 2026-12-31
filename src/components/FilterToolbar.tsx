@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Calendar,
   ChevronDown,
+  FileSpreadsheet,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -42,6 +43,7 @@ interface FilterToolbarProps {
   isSyncingAll: boolean;
   onSyncAll: () => void;
   onOpenAddSheet: () => void;
+  onOpenExport?: () => void;
   hasGoogleToken: boolean;
 }
 
@@ -70,6 +72,7 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
   isSyncingAll,
   onSyncAll,
   onOpenAddSheet,
+  onOpenExport,
   hasGoogleToken,
 }) => {
   const [monthPopoverOpen, setMonthPopoverOpen] = useState(false);
@@ -384,6 +387,17 @@ export const FilterToolbar: React.FC<FilterToolbarProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {onOpenExport && (
+              <button
+                type="button"
+                onClick={onOpenExport}
+                title="Select custom filters, sheets, and months to download Excel (.xlsx) or CSV"
+                className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Export Excel / CSV
+              </button>
+            )}
             {googleSheetsCount > 0 && (
               <button
                 type="button"
