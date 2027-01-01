@@ -456,6 +456,26 @@ export const SheetsManagerView: React.FC<SheetsManagerViewProps> = ({
                     </label>
                   </div>
 
+                  {/* Loaded months summary */}
+                  {sheet.summaryRows.length > 0 && (
+                    <div className="bg-white border border-slate-200 rounded-lg p-3 text-xs">
+                      <div className="font-semibold text-slate-700 mb-1.5">
+                        Loaded Months ({sheet.summaryRows.length})
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {sheet.summaryRows.map((m) => (
+                          <span
+                            key={m.monthKey}
+                            className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono tabular-nums text-[11px]"
+                            title={`${m.monthLabel}: ${formatCurrency(m.totalRevenue, sheet.currency)}`}
+                          >
+                            {m.monthLabel.replace(/^(\w{3})\w+\s+(\d{4})$/, '$1 $2')}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Detected tabs inspection table */}
                   <div>
                     <h4 className="text-xs font-semibold text-slate-700 mb-2">
@@ -473,6 +493,9 @@ export const SheetsManagerView: React.FC<SheetsManagerViewProps> = ({
                               <th className="py-2 px-3">Tab Name</th>
                               <th className="py-2 px-3">Detected Type</th>
                               <th className="py-2 px-3">Month Mapped</th>
+                              <th className="py-2 px-3 text-right">
+                                Sheet Rows
+                              </th>
                               <th className="py-2 px-3 text-right">
                                 Rows Parsed
                               </th>
@@ -524,7 +547,16 @@ export const SheetsManagerView: React.FC<SheetsManagerViewProps> = ({
                                 <td className="py-2 px-3 text-slate-600">
                                   {tab.monthLabel || '—'}
                                 </td>
-                                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-700">
+                                <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-500">
+                                  {formatInt(tab.rowCount)}
+                                </td>
+                                <td
+                                  className={`py-2 px-3 text-right font-mono tabular-nums ${
+                                    tab.monthLabel && tab.parsedRows === 0
+                                      ? 'text-amber-700 font-semibold'
+                                      : 'text-slate-700'
+                                  }`}
+                                >
                                   {formatInt(tab.parsedRows)}
                                 </td>
                               </tr>

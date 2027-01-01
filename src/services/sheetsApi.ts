@@ -216,8 +216,24 @@ export function parseMonthInfo(
   const s = raw.trim().replace(/(?:T|\s+)\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/i, '').trim();
   if (!s) return null;
 
-  // YYYY-MM or YYYY-MM-DD
-  const isoMatch = s.match(/^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?$/);
+  // Handle Google Sheets / Excel numeric serial dates (e.g. 45658 -> Jan 2025)
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+    const serial = Math.floor(Number(s));
+    if (serial >= 35000 && serial <= 65000) {
+      const d = new Date(Date.UTC(1899, 11, 30) + serial * 86400000);
+      const y = d.getUTCFullYear();
+      const m = d.getUTCMonth() + 1;
+      if (y >= 2015 && y <= 2040 && m >= 1 && m <= 12) {
+        return {
+          monthKey: `${y}-${String(m).padStart(2, '0')}`,
+          monthLabel: `${MONTH_NAMES[m - 1]} ${y}`,
+        };
+      }
+    }
+  }
+
+  // YYYY-MM, YYYY_MM, or YYYY-MM-DD
+  const isoMatch = s.match(/^(\d{4})[-/_](\d{1,2})(?:[-/_]\d{1,2})?$/);
   if (isoMatch) {
     const y = Number(isoMatch[1]);
     const m = Number(isoMatch[2]);
@@ -230,11 +246,24 @@ export function parseMonthInfo(
   }
 
   // MM/YYYY or M-YYYY
-  const mdyMatch = s.match(/^(\d{1,2})[-/](\d{4})$/);
+  const mdyMatch = s.match(/^(\d{1,2})[-/_](\d{4})$/);
   if (mdyMatch) {
     const m = Number(mdyMatch[1]);
     const y = Number(mdyMatch[2]);
     if (y >= 2015 && y <= 2040 && m >= 1 && m <= 12) {
+      return {
+        monthKey: `${y}-${String(m).padStart(2, '0')}`,
+        monthLabel: `${MONTH_NAMES[m - 1]} ${y}`,
+      };
+    }
+  }
+
+  // M/YY or MM/YY (e.g. 01/26 -> Jan 2026)
+  const myyMatch = s.match(/^(\d{1,2})[-/_](\d{2})$/);
+  if (myyMatch) {
+    const m = Number(myyMatch[1]);
+    const y = 2000 + Number(myyMatch[2]);
+    if (y >= 2020 && y <= 2035 && m >= 1 && m <= 12) {
       return {
         monthKey: `${y}-${String(m).padStart(2, '0')}`,
         monthLabel: `${MONTH_NAMES[m - 1]} ${y}`,
@@ -261,13 +290,15 @@ export function parseMonthInfo(
   if (/^[\d.,$€£\s-]+$/.test(s)) return null;
 
   // Explicit DD-MMM without a year (e.g. "24-Jun" or "24 Jun") -> NOT a year 2024; ignore ambiguous day-only strings
-  if (/^\d{1,2}[-/\s]+[a-zA-Z]{3,9}$/.test(s)) {
+  if (/^\d{1,2}[-/\s_]+[a-zA-Z]{3,9}$/.test(s)) {
     return null;
   }
 
-  const normalized = s.toLowerCase().replace(/,/g, ' ');
+  // Split joined MonthYear tokens like "Jan2026" or "January2026"
+  const expanded = s.replace(/([a-zA-Z])(\d{2,4})\b/g, '$1 $2').replace(/(\d{4})([a-zA-Z])/g, '$1 $2');
+  const normalized = expanded.toLowerCase().replace(/,/g, ' ');
   const tokens = normalized
-    .replace(/[-/]/g, ' ')
+    .replace(/[-/_]/g, ' ')
     .split(/\s+/)
     .filter(Boolean);
 
@@ -1884,7 +1915,7 @@ export async function syncGoogleSpreadsheet(
       handledTabs.add(title);
       summaryRows = [...summaryRows, ...parsedSummary.rows];
       for (const s of parsedSummary.rows) {
-        tabToMonthFromSummary.set(s.tabName.toLowerCase(), {
+        tabToMonthFromSummary.set(s.tabName.trim().toLowerCase(), {
           monthKey: s.monthKey,
           monthLabel: s.monthLabel,
         });
@@ -1931,7 +1962,7 @@ export async function syncGoogleSpreadsheet(
     if (handledTabs.has(title)) continue;
     const grid = allGrids[title] || [];
     const fallbackMonth =
-      tabToMonthFromSummary.get(title.toLowerCase()) ||
+      tabToMonthFromSummary.get(title.trim().toLowerCase()) ||
       parseMonthInfo(title) ||
       undefined;
 
@@ -2030,6 +2061,7 @@ export async function syncGoogleSpreadsheet(
     );
     const summaryMissingRev = sumSynthRev > 0 && sumSummaryRev < sumSynthRev * 0.25;
 
+    const existingSummaryKeys = new Set(summaryRows.map((r) => r.monthKey));
     summaryRows = summaryRows.map((row) => {
       const synth = synthMap.get(row.monthKey);
       if (!synth) return row;
@@ -2061,6 +2093,13 @@ export async function syncGoogleSpreadsheet(
             : row.publishersWithSales,
       };
     });
+
+    // Never drop valid monthly tabs whose Summary row was missing, blank, or errored out
+    for (const synth of synthesizedSummary) {
+      if (!existingSummaryKeys.has(synth.monthKey)) {
+        summaryRows.push(synth);
+      }
+    }
   }
 
   const summaryMap = new Map<string, MonthlySummaryRow>();
