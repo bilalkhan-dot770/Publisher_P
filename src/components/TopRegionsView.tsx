@@ -110,38 +110,154 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
   const [sortBy, setSortBy] = useState<RankSortField>('totalUsd');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [selectedRegionKey, setSelectedRegionKey] = useState<string>('');
-  // Period filter: '' = all. monthKey is YYYY-MM, so year = slice(0,4), month = slice(5,7).
-  // Every region is then counted on the SAME period, so a sheet with more
-  // months of data no longer wins just for having a longer history.
-  const [periodYear, setPeriodYear] = useState<string>('');
-  const [periodMonth, setPeriodMonth] = useState<string>('');
-  const inPeriod = (monthKey: string) =>
-    (!periodYear || monthKey.slice(0, 4) === periodYear) &&
-    (!periodMonth || monthKey.slice(5, 7) === periodMonth);
-  const periodActive = Boolean(periodYear || periodMonth);
   const MONTH_NAMES = [
     'January','February','March','April','May','June',
     'July','August','September','October','November','December',
   ];
-  const periodLabel = !periodActive
-    ? 'All time'
-    : periodYear && periodMonth
-      ? `${MONTH_NAMES[Number(periodMonth) - 1]} ${periodYear}`
-      : periodYear
-        ? `Year ${periodYear}`
-        : `${MONTH_NAMES[Number(periodMonth) - 1]} (all years)`;
+  const shortMonth = (mk: string) => {
+    const [y, m] = mk.split('-');
+    const name = MONTH_NAMES[Number(m) - 1] || m;
+    return `${name.slice(0, 3)} ${y}`;
+  };
 
-  // Years/months actually present in the linked sheets, for the dropdowns.
-  const availableYears = useMemo(() => {
-    const years = new Set<string>();
-    for (const sh of sheets) {
-      for (const r of sh.summaryRows) years.add(r.monthKey.slice(0, 4));
+  // Discover all available months and how many sheets have data in each month
+  const { allAvailableMonths, availableYears, defaultLastMonthKey, last3MonthKeys } =
+    useMemo(() => {
+      const monthSheets = new Map<string, Set<string>>();
+      const monthLabelMap = new Map<string, string>();
+      const years = new Set<string>();
+
+      for (const sh of sheets) {
+        for (const r of sh.summaryRows) {
+          if (
+            r.totalRevenue === 0 &&
+            r.totalCommission === 0 &&
+            r.totalClicks === 0 &&
+            r.transactions === 0
+          ) {
+            continue;
+          }
+          years.add(r.monthKey.slice(0, 4));
+          monthLabelMap.set(r.monthKey, r.monthLabel);
+          const set = monthSheets.get(r.monthKey) || new Set<string>();
+          set.add(sh.id);
+          monthSheets.set(r.monthKey, set);
+        }
+      }
+      for (const pub of insights) {
+        for (const h of pub.history) {
+          if (
+            h.revenue === 0 &&
+            h.commission === 0 &&
+            h.clicks === 0 &&
+            h.transactions === 0
+          ) {
+            continue;
+          }
+          years.add(h.monthKey.slice(0, 4));
+          if (!monthLabelMap.has(h.monthKey)) {
+            monthLabelMap.set(h.monthKey, h.monthLabel);
+          }
+          const set = monthSheets.get(h.monthKey) || new Set<string>();
+          set.add(pub.sheetId);
+          monthSheets.set(h.monthKey, set);
+        }
+      }
+
+      const sortedKeys = Array.from(monthLabelMap.keys()).sort();
+      let defaultKey = sortedKeys[sortedKeys.length - 1] || '';
+      if (sortedKeys.length >= 2) {
+        const newestKey = sortedKeys[sortedKeys.length - 1];
+        const prevKey = sortedKeys[sortedKeys.length - 2];
+        const newestCount = monthSheets.get(newestKey)?.size || 0;
+        const prevCount = monthSheets.get(prevKey)?.size || 0;
+        // If newest month only has partial sheet coverage (<50% of previous month),
+        // default to the previous complete month so comparisons stay fair.
+        if (prevCount >= 2 && newestCount < prevCount * 0.5) {
+          defaultKey = prevKey;
+        }
+      }
+
+      const defaultIdx = sortedKeys.indexOf(defaultKey);
+      const endIdx = defaultIdx !== -1 ? defaultIdx + 1 : sortedKeys.length;
+      const last3 = sortedKeys.slice(Math.max(0, endIdx - 3), endIdx);
+
+      return {
+        allAvailableMonths: sortedKeys.map((monthKey) => ({
+          monthKey,
+          monthLabel: monthLabelMap.get(monthKey) || monthKey,
+          sheetCount: monthSheets.get(monthKey)?.size || 0,
+        })),
+        availableYears: Array.from(years).filter(Boolean).sort(),
+        defaultLastMonthKey: defaultKey,
+        last3MonthKeys: last3,
+      };
+    }, [sheets, insights]);
+
+  // Period mode defaults to 'last_month' so every region is compared fairly on 1 month
+  // instead of combining uneven histories (e.g. 24 mo vs 9 mo).
+  const [periodMode, setPeriodMode] = useState<
+    'last_month' | 'last_3m' | 'custom' | 'all_time'
+  >('last_month');
+  const [periodYear, setPeriodYear] = useState<string>('');
+  const [periodMonth, setPeriodMonth] = useState<string>('');
+
+  const last3Set = useMemo(() => new Set(last3MonthKeys), [last3MonthKeys]);
+  const lastMonthSet = useMemo(
+    () => (defaultLastMonthKey ? new Set([defaultLastMonthKey]) : new Set<string>()),
+    [defaultLastMonthKey]
+  );
+
+  const inPeriod = (monthKey: string) => {
+    if (periodMode === 'all_time') return true;
+    if (periodMode === 'last_month') {
+      return lastMonthSet.size === 0 ? true : lastMonthSet.has(monthKey);
     }
-    for (const pub of insights) {
-      for (const h of pub.history) years.add(h.monthKey.slice(0, 4));
+    if (periodMode === 'last_3m') {
+      return last3Set.size === 0 ? true : last3Set.has(monthKey);
     }
-    return Array.from(years).filter(Boolean).sort();
-  }, [sheets, insights]);
+    return (
+      (!periodYear || monthKey.slice(0, 4) === periodYear) &&
+      (!periodMonth || monthKey.slice(5, 7) === periodMonth)
+    );
+  };
+
+  const periodActive = periodMode !== 'all_time';
+
+  const periodLabel = (() => {
+    if (periodMode === 'all_time') return 'All time';
+    if (periodMode === 'last_month') {
+      if (!defaultLastMonthKey) return 'Last month';
+      const [y, m] = defaultLastMonthKey.split('-');
+      return `${MONTH_NAMES[Number(m) - 1] || m} ${y} (Last Month)`;
+    }
+    if (periodMode === 'last_3m') {
+      if (last3MonthKeys.length === 0) return 'Last 3 months';
+      const start = shortMonth(last3MonthKeys[0]);
+      const end = shortMonth(last3MonthKeys[last3MonthKeys.length - 1]);
+      return `Last ${last3MonthKeys.length} Months (${start} – ${end})`;
+    }
+    if (periodYear && periodMonth) {
+      return `${MONTH_NAMES[Number(periodMonth) - 1]} ${periodYear}`;
+    }
+    if (periodYear) return `Year ${periodYear}`;
+    if (periodMonth) return `${MONTH_NAMES[Number(periodMonth) - 1]} (all years)`;
+    return 'All time';
+  })();
+
+  // Keep dropdown values in sync with preset modes for clarity
+  const dropdownYearValue =
+    periodMode === 'last_month'
+      ? defaultLastMonthKey.slice(0, 4)
+      : periodMode === 'custom'
+        ? periodYear
+        : '';
+  const dropdownMonthValue =
+    periodMode === 'last_month'
+      ? defaultLastMonthKey.slice(5, 7)
+      : periodMode === 'custom'
+        ? periodMonth
+        : '';
 
   // Publisher figures recomputed for the selected period only, so the
   // top publisher / channel mix / region publisher list match the totals.
@@ -165,7 +281,7 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [insights, periodYear, periodMonth]);
+  }, [insights, periodMode, periodYear, periodMonth, defaultLastMonthKey, last3MonthKeys]);
 
   // Build regional performance aggregates across filtered sheets & insights
   const { regionList, allMonths, grandTotalUsd, topWinners } = useMemo(() => {
@@ -502,7 +618,7 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
         active: byActive[0] || null,
       },
     };
-  }, [sheets, periodInsights, fxRates, groupMode, sortBy, sortDir, joinedPublishersData, periodYear, periodMonth]);
+  }, [sheets, periodInsights, fxRates, groupMode, sortBy, sortDir, joinedPublishersData, periodMode, periodYear, periodMonth, defaultLastMonthKey, last3MonthKeys]);
 
   const toggleRegionHeaderSort = (field: RankSortField) => {
     if (sortBy === field) {
@@ -709,70 +825,147 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
         </div>
       )}
 
-      {/* Period filter — same month/year for every region */}
-      <div className="bg-white border border-slate-200 rounded-xl px-5 py-4 flex flex-wrap items-center gap-3">
-        <div className="mr-1">
+      {/* Period filter — defaults to Last Month for a fair same-period comparison */}
+      <div className="bg-white border border-slate-200 rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
           <div className="text-sm font-semibold text-slate-900">
             Top Regions — {periodLabel}
           </div>
-          <div className="text-xs text-slate-500">
-            {periodActive
-              ? 'Har region sirf isi period par gina gaya hai — zyada months wali sheet ko extra faida nahi.'
-              : 'All time totals: jis sheet mein zyada months hain wo bari lag sakti hai. Fair comparison ke liye year/month chunein.'}
+          <div className="text-xs text-slate-500 mt-0.5">
+            {periodMode === 'all_time'
+              ? 'All time totals: jis sheet mein zyada months hain wo bari lag sakti hai. Fair comparison ke liye Last Month ya specific year chunein.'
+              : 'Har region sirf isi period par compare ho raha hai — kam ya zyada months wali sheets ka farq khatam.'}
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-xs ml-auto">
-            <select
-              value={periodYear}
-              onChange={(e) => {
-                setPeriodYear(e.target.value);
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setPeriodMode('last_month');
+                setPeriodYear('');
+                setPeriodMonth('');
                 setSelectedRegionKey('');
               }}
-              aria-label="Filter by year"
-              className="h-8 px-2.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-700 cursor-pointer"
+              className={`px-2.5 py-1.5 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                periodMode === 'last_month'
+                  ? 'bg-blue-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              <option value="">All years</option>
-              {availableYears.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={periodMonth}
-              onChange={(e) => {
-                setPeriodMonth(e.target.value);
+              Last Month
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPeriodMode('last_3m');
+                setPeriodYear('');
+                setPeriodMonth('');
                 setSelectedRegionKey('');
               }}
-              aria-label="Filter by month"
-              className="h-8 px-2.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-700 cursor-pointer"
+              className={`px-2.5 py-1.5 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                periodMode === 'last_3m'
+                  ? 'bg-blue-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              <option value="">All months</option>
-              {MONTH_NAMES.map((name, i) => (
-                <option
-                  key={name}
-                  value={String(i + 1).padStart(2, '0')}
+              Last 3 Mo
+            </button>
+            {availableYears.map((y) => {
+              const isYrActive =
+                periodMode === 'custom' && periodYear === y && !periodMonth;
+              return (
+                <button
+                  key={y}
+                  type="button"
+                  onClick={() => {
+                    setPeriodMode('custom');
+                    setPeriodYear(y);
+                    setPeriodMonth('');
+                    setSelectedRegionKey('');
+                  }}
+                  className={`px-2.5 py-1.5 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                    isYrActive
+                      ? 'bg-blue-700 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  {name}
-                </option>
-              ))}
-            </select>
+                  {y}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                setPeriodMode('all_time');
+                setPeriodYear('');
+                setPeriodMonth('');
+                setSelectedRegionKey('');
+              }}
+              className={`px-2.5 py-1.5 rounded-md font-medium cursor-pointer transition-colors whitespace-nowrap ${
+                periodMode === 'all_time'
+                  ? 'bg-blue-700 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              All Time
+            </button>
+          </div>
 
-            {periodActive && (
-              <button
-                type="button"
-                onClick={() => {
-                  setPeriodYear('');
-                  setPeriodMonth('');
-                  setSelectedRegionKey('');
-                }}
-                className="px-2.5 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded-lg cursor-pointer"
+          <select
+            value={dropdownYearValue}
+            onChange={(e) => {
+              const yr = e.target.value;
+              setPeriodYear(yr);
+              if (!yr && !dropdownMonthValue) {
+                setPeriodMode('all_time');
+              } else {
+                setPeriodMode('custom');
+                if (periodMode === 'last_month') {
+                  setPeriodMonth(defaultLastMonthKey.slice(5, 7));
+                }
+              }
+              setSelectedRegionKey('');
+            }}
+            aria-label="Filter by year"
+            className="h-8 px-2.5 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-700 cursor-pointer"
+          >
+            <option value="">All years</option>
+            {availableYears.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={dropdownMonthValue}
+            onChange={(e) => {
+              const mo = e.target.value;
+              setPeriodMonth(mo);
+              if (periodMode === 'last_month') {
+                setPeriodYear(defaultLastMonthKey.slice(0, 4));
+              }
+              if (!mo && !dropdownYearValue) {
+                setPeriodMode('all_time');
+              } else {
+                setPeriodMode('custom');
+              }
+              setSelectedRegionKey('');
+            }}
+            aria-label="Filter by month"
+            className="h-8 px-2.5 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-700 cursor-pointer"
+          >
+            <option value="">All months</option>
+            {MONTH_NAMES.map((name, i) => (
+              <option
+                key={name}
+                value={String(i + 1).padStart(2, '0')}
               >
-                Reset period
-              </button>
-            )}
-
+                {name}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
@@ -909,8 +1102,8 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
               Compare every country fairly in US dollars. Click any row to see
               its top partners below. Showing: <strong>{periodLabel}</strong>
               {periodActive
-                ? ' (only this selected period is counted for a fair comparison).'
-                : ' (all available months — pick a year or month above to compare the same period fairly).'}
+                ? ' (same period applied to every region).'
+                : ` (${allAvailableMonths.length} available months combined — switch to Last Month or a Year for a fair comparison).`}
             </p>
           </div>
 
@@ -995,7 +1188,15 @@ export const TopRegionsView: React.FC<TopRegionsViewProps> = ({
                       </span>
                       <span>{r.label}</span>
                       <span className="text-[11px] font-normal text-slate-500 font-mono">
-                        {r.activePubs} active · {r.cr.toFixed(2)}% CR
+                        {r.monthsTracked === 0
+                          ? `no data in ${periodLabel}`
+                          : `${r.activePubs} active · ${r.cr.toFixed(2)}% CR${
+                              allMonths.length > 1 && r.monthsTracked < allMonths.length
+                                ? ` · ${r.monthsTracked}/${allMonths.length} mo`
+                                : !periodActive
+                                  ? ` · ${r.monthsTracked} mo`
+                                  : ''
+                            }`}
                       </span>
                     </div>
                     <div className="flex items-center gap-3 font-mono tabular-nums">
