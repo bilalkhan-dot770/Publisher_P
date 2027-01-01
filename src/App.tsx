@@ -27,7 +27,6 @@ import {
   logout,
 } from './services/googleAuth';
 import {
-  inferMetaFromTitle,
   syncGoogleSpreadsheet,
 } from './services/sheetsApi';
 import {
@@ -35,7 +34,6 @@ import {
   BonusPayoutRecord,
   BonusPayoutStatus,
   BonusProgramConfig,
-  CURRENT_PARSER_VERSION,
   FxRatesConfig,
   LinkedSheet,
   OutreachRecord,
@@ -54,98 +52,17 @@ import {
 import { buildNewJoinedPublishers } from './utils/newPublishers';
 import { ThreeMonthStatus } from './utils/threeMonthAnalysis';
 
-const STORAGE_SHEETS_KEY = 'affiliatepulse_sheets_v1';
+import {
+  loadAllSheetsFromStorage,
+  loadInitialSheetsSync,
+  mergeSheetsPreservingAll,
+  persistSheets,
+} from './utils/sheetStorage';
+
 const STORAGE_THRESHOLDS_KEY = 'affiliatepulse_thresholds_v1';
 const STORAGE_OUTREACH_KEY = 'affiliatepulse_outreach_v1';
 const STORAGE_EMAILS_KEY = 'affiliatepulse_emails_v1';
 const STORAGE_FX_KEY = 'affiliatepulse_fx_v1';
-
-function loadSavedSheets(): LinkedSheet[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_SHEETS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed
-          .filter((s: LinkedSheet) => s.id !== 'attached-awin-11684')
-          .map((s: LinkedSheet) => {
-            let updated = s;
-            if (s.region === 'Global' || s.region === 'Auto-detect') {
-              const inf = inferMetaFromTitle(s.name);
-              if (inf.region || inf.network || inf.currency) {
-                updated = {
-                  ...updated,
-                  network:
-                    s.network === 'Custom' || s.network === 'Auto-detect'
-                      ? inf.network || s.network
-                      : s.network,
-                  region: inf.region || s.region,
-                  currency: inf.currency || s.currency,
-                };
-              }
-            }
-
-            // Clean stray numeric-only publisher rows and all-zero placeholder months from cached parses
-            const cleanPubs = (updated.publisherRows || []).filter(
-              (r) => !/^\d+\.\d+$/.test(String(r.publisherName || '').trim())
-            );
-            const cleanSummary = (updated.summaryRows || []).filter(
-              (r) =>
-                r.totalRevenue > 0 ||
-                r.totalCommission > 0 ||
-                r.totalClicks > 0 ||
-                r.transactions > 0 ||
-                r.publishersWithSales > 0
-            );
-
-            // Ensure AWIN DE (Advertiser 11684 / German publisher sheets) always uses DE + € instead of Global + $
-            const isAwinDeSheet =
-              updated.network === 'AWIN' &&
-              (updated.region === 'DE' ||
-                ((updated.region === 'Global' || updated.region === 'Auto-detect') &&
-                  (updated.name.includes('11684') ||
-                    cleanPubs.filter(
-                      (r) =>
-                        /\bgmbh\b|\-\s*de\b|atolls\s*de|alleaktionscode/i.test(
-                          r.publisherName
-                        ) ||
-                        r.country === 'DE' ||
-                        r.country === 'Germany'
-                    ).length >= 2)));
-            if (isAwinDeSheet) {
-              updated = {
-                ...updated,
-                region: 'DE',
-                currency: '€',
-              };
-            }
-
-            const isOutdated =
-              (updated.parserVersion || 1) < CURRENT_PARSER_VERSION;
-            const resolvedSyncStatus =
-              updated.syncStatus === 'syncing'
-                ? updated.lastSyncedAt
-                  ? 'synced'
-                  : 'idle'
-                : updated.syncStatus;
-
-            return {
-              ...updated,
-              syncStatus: resolvedSyncStatus,
-              summaryRows: cleanSummary,
-              publisherRows: cleanPubs,
-              needsResync:
-                updated.needsResync ||
-                (updated.sourceType === 'google_sheet' && isOutdated),
-            };
-          });
-      }
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return [];
-}
 
 function loadSavedJson<T>(key: string, fallback: T): T {
   try {
@@ -160,7 +77,10 @@ function loadSavedJson<T>(key: string, fallback: T): T {
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('overview');
   const [isGuideOpen, setIsGuideOpen] = useState(false);
-  const [sheets, setSheets] = useState<LinkedSheet[]>(loadSavedSheets);
+  const [sheets, setSheets] = useState<LinkedSheet[]>(loadInitialSheetsSync);
+  const [isStorageHydrated, setIsStorageHydrated] = useState(false);
+  const [storageSaveError, setStorageSaveError] = useState<string | null>(null);
+  const removedDuringHydrationRef = useRef<Set<string>>(new Set());
   const sheetsRef = useRef<LinkedSheet[]>(sheets);
   sheetsRef.current = sheets;
 
@@ -232,13 +152,47 @@ export default function App() {
     return unsubscribe;
   }, []);
 
+  // Hydrate full sheet data from IndexedDB and merge with localStorage/manifest
+  // so linked sheets never disappear when total size exceeds the 5 MB localStorage limit.
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_SHEETS_KEY, JSON.stringify(sheets));
-    } catch {
-      // ignore quota errors
-    }
-  }, [sheets]);
+    let active = true;
+    loadAllSheetsFromStorage()
+      .then((stored) => {
+        if (!active) return;
+        const removedIds = removedDuringHydrationRef.current;
+        const filteredStored =
+          removedIds.size > 0
+            ? stored.filter((s) => !removedIds.has(s.id))
+            : stored;
+        if (filteredStored.length > 0) {
+          setSheets((prev) => mergeSheetsPreservingAll(filteredStored, prev));
+        }
+      })
+      .finally(() => {
+        if (active) setIsStorageHydrated(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isStorageHydrated) return;
+    let active = true;
+    persistSheets(sheets).then(({ idbOk, manifestOk }) => {
+      if (!active) return;
+      if (!idbOk && !manifestOk && sheets.length > 0) {
+        setStorageSaveError(
+          'Your browser blocked local storage, so linked sheets may not persist after reload. Export a Backup (.json) from My Sheets to keep them safe.'
+        );
+      } else {
+        setStorageSaveError(null);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [sheets, isStorageHydrated]);
 
   useEffect(() => {
     try {
@@ -389,9 +343,36 @@ export default function App() {
         throw new Error('Please sign in with Google first.');
       }
 
-      setSheets((prev) => [...prev, ...newSheets]);
+      const existingIds = new Set(
+        sheetsRef.current
+          .filter((s) => s.sourceType === 'google_sheet' && s.spreadsheetId)
+          .map((s) => s.spreadsheetId!.trim())
+      );
+      const uniqueNew = newSheets.filter((s) => {
+        const sid = s.spreadsheetId?.trim();
+        return !sid || !existingIds.has(sid);
+      });
+      if (uniqueNew.length === 0) {
+        const duplicateIds = sheetsRef.current
+          .filter(
+            (s) =>
+              s.sourceType === 'google_sheet' &&
+              s.spreadsheetId &&
+              newSheets.some(
+                (n) => n.spreadsheetId?.trim() === s.spreadsheetId?.trim()
+              )
+          )
+          .map((s) => s.id);
+        if (duplicateIds.length > 0) {
+          await syncSheetList(duplicateIds, token);
+        }
+        return;
+      }
 
-      for (const newSheet of newSheets) {
+      setSheets((prev) => mergeSheetsPreservingAll(prev, uniqueNew));
+      const toSync = uniqueNew;
+
+      for (const newSheet of toSync) {
         setSheets((prev) =>
           prev.map((s) =>
             s.id === newSheet.id ? { ...s, syncStatus: 'syncing' } : s
@@ -419,7 +400,7 @@ export default function App() {
         }
       }
     },
-    []
+    [syncSheetList]
   );
 
   const handleAddCsvSheet = useCallback((sheet: LinkedSheet) => {
@@ -428,12 +409,15 @@ export default function App() {
 
   const handleRemoveSheet = useCallback(
     (sheetId: string) => {
+      if (!isStorageHydrated) {
+        removedDuringHydrationRef.current.add(sheetId);
+      }
       setSheets((prev) => prev.filter((s) => s.id !== sheetId));
       if (selectedSheetId === sheetId) {
         setSelectedSheetId('all');
       }
     },
-    [selectedSheetId]
+    [selectedSheetId, isStorageHydrated]
   );
 
   const handleUpdateSheetMeta = useCallback(
@@ -976,7 +960,7 @@ export default function App() {
       if (!parsed || !Array.isArray(parsed.sheets) || parsed.sheets.length === 0) {
         throw new Error('This backup file does not contain any tracker sheets.');
       }
-      setSheets(parsed.sheets);
+      setSheets((prev) => mergeSheetsPreservingAll(prev, parsed.sheets!));
       if (parsed.outreachMap && typeof parsed.outreachMap === 'object') {
         setOutreachMap(parsed.outreachMap);
       }
@@ -1067,6 +1051,11 @@ export default function App() {
         )}
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6">
+        {storageSaveError && (
+          <div className="mb-4 p-3.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800">
+            {storageSaveError}
+          </div>
+        )}
         {sheetsNeedingResync.length > 0 && (
           <div className="mb-4 p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3">
             <span>
